@@ -848,6 +848,15 @@ public:
         // expects, but its teardown wedges this kernel, and it answers Unsupported for most selectors
         // because its internal surface/mode state was never built (we start the display ourselves).
         // This one stays alive and reports exactly what the render server asks for.
+        {
+            IOUserClient *family=nullptr;
+            IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,&family);
+            IOLog("ios16: drv: family newUserClient -> %#x client=%p\n",(unsigned)status,(void *)family);
+            if(status==kIOReturnSuccess && family) {
+                *client=family;native_legacy_client_observed(status,family);return status;
+            }
+            if(family)family->release();
+        }
         NativeLegacyClient *handler=new NativeLegacyClient;
         if(!handler)return kIOReturnNoMemory;
         IOUserClient *base=reinterpret_cast<IOUserClient *>(handler);
