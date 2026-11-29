@@ -6,6 +6,7 @@
 #include "NativeGOPWire.h"
 #include "NativeHalfCodes.h"
 #include <IOKit/IOLib.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
