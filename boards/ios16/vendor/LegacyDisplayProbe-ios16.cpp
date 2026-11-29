@@ -24,6 +24,7 @@ extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I
 extern "C" void native_gop_presenter_static_init(void) __asm__("__GLOBAL__sub_I_NativeGOPPresenter.cpp");
 #endif
 extern "C" IOService *native_legacy_display_allocate(void);
+extern "C" IOService *native_legacy_display_allocate_late(void);
 extern "C" IOService *native_gop_presenter_create(void);
 static IOService *pendingLegacyDisplay;
 static IOService *activeGOPPresenter,*activeGOPNub;
@@ -577,9 +578,25 @@ void native_legacy_display_late_probe(void) {
 #endif
 #endif
     IOLog("ios16: late: pending display %#llx\n",(unsigned long long)(uintptr_t)pendingLegacyDisplay);
-    IOService *display=pendingLegacyDisplay;if(!display)return;pendingLegacyDisplay=nullptr;
+    IOService *display=pendingLegacyDisplay;pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     IOLog("ios16: late: IOSurface load=%d\n",(int)native_legacy_surface_status);
+    if(!display) {
+        // The early probe ran before the kernelcache kexts load, so IOMobileFramebufferLegacy had no
+        // registered metaclass and nothing could be allocated.  Kexts load for real now, so take the
+        // second chance: the service still has to come up under the family's own class, or none of
+        // the graphics clients (which match on that class) will ever find it.
+        display=native_legacy_display_allocate_late();
+        if(!display){IOLog("ios16: late: no display\n");return;}
+        native_legacy_object=(uintptr_t)display;
+        native_legacy_object_size=display->getMetaClass()->getClassSize();
+        native_legacy_parent_match=(display->metaCast("IOMobileFramebufferLegacy") && display->metaCast("IOMobileFramebuffer") && display->metaCast("IOService"));
+        native_legacy_stage=3;native_legacy_init_result=display->init();
+        IOLog("ios16: late: allocated %#llx classSize=%u init=%d match=%u\n",
+            (unsigned long long)native_legacy_object,(unsigned)native_legacy_object_size,
+            (int)native_legacy_init_result,(unsigned)native_legacy_parent_match);
+        if(!native_legacy_init_result){native_legacy_stage=7;display->release();native_legacy_released=1;return;}
+    }
     OSDictionary *matching=IOService::nameMatching("IOCoreSurfaceRoot");
     IOService *surface=matching?IOService::waitForMatchingService(matching,5000000000ULL):nullptr;
     native_legacy_surface_found=surface!=nullptr;OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
