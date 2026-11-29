@@ -815,6 +815,15 @@ public:
         // The family's client implements the whole selector set; it only ever looked broken because the
         // IOKit sandbox refused the open (the kernel now logs and allows it).  Try it first, and keep our
         // own client as the fallback for a family that refuses to build one.
+        // One client only.  The family's user client attaches and works, but its teardown wedges this
+        // kernel, and a second process (MobileGestaltHelper opens every IOMobileFramebuffer it can find)
+        // closing its own connection is what used to trigger it.  Refuse anyone but the first task.
+        static task_t ownerTask=nullptr;
+        if(ownerTask && ownerTask!=task) {
+            IOLog("ios16: drv: refusing a second client\n");
+            return kIOReturnExclusiveAccess;
+        }
+        ownerTask=task;
         {
             IOUserClient *family=nullptr;
             IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,&family);
