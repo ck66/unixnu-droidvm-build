@@ -736,7 +736,7 @@ public:
     }
     // Any userland open (IOServiceOpen) lands here first; logging it separates "nothing looks for the
     // display" from "something looks and the client cannot be made".
-    IOReturn open(IOService *forClient,IOOptionBits options,void *arg) override {
+    bool open(IOService *forClient,IOOptionBits options,void *arg) override {
         IOLog("ios16: drv: open client=%p options=%#x\n",(void *)forClient,(unsigned)options);
         return IOMobileFramebufferLegacy::open(forClient,options,arg);
     }
