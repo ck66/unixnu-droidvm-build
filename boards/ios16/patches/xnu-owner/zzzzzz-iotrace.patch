@@ -61,11 +61,16 @@
  	if (defaultLocking) {
  		if (defaultLockingSingleThreadExternalMethod) {
  			IORWLockWrite(&lock);
-@@ -6345,6 +6359,7 @@
+@@ -6345,6 +6359,12 @@
  	if (defaultLocking) {
  		IORWLockUnlock(&lock);
  	}
 +	IOLog("DROIDVM: iotrace method sel=%u -> %#x\n", (unsigned) selector, ret);
++	if ((27 == selector || 79 == selector) && args && args->structureOutput && args->structureOutputSize >= 16) {
++		const uint32_t *w = (const uint32_t *) args->structureOutput;
++		IOLog("DROIDVM: s%u out %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x\n", (unsigned) selector,
++		    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
++	}
  	return ret;
  }
  
