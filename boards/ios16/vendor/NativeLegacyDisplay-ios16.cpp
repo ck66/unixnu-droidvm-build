@@ -147,10 +147,40 @@ static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
 // out the scanout memory; every selector it is asked for is logged, which is also the only way to see
 // which IOMobileFramebuffer calls the client side actually makes.
 static uint64_t gScanoutPa=0,gScanoutBytes=0;   // the loader's GOP buffer, for client mappings
+// The display's own geometry and refresh hooks, for the client below (the display class is defined later).
+static uint32_t gDisplayWidth=0,gDisplayHeight=0;
+static void (*gArmVsync)(void *)=nullptr;
+static bool (*gVsyncWanted)(void *)=nullptr;
+// A hidden instance of the family's own user client, used as a *translator*: its externalMethod knows the
+// selector table and the argument layouts (it is the code the render server was written against), and it
+// acts on our provider, so its answers come from this display.  It is created through the family's own
+// newUserClient (a qualified call, or our override would recurse into itself) and it is never stopped:
+// its stop path is what freezes this kernel.
+// One per client: the family's handlers key their notifications and request pool on the task that opened it.
 class NativeLegacyClient : public IOUserClient {
     OSDeclareDefaultStructors(NativeLegacyClient)
     task_t clientTask=nullptr;
+    IOUserClient *family=nullptr;
+    bool inFamily=false;
 public:
+    // A selector forwarded to the translator, which must not lead back into this method.
+    IOReturn familyMethod(uint32_t selector,IOExternalMethodArguments *args,IOReturn *status) {
+        if(!family && !inFamily) {
+            IOMobileFramebufferLegacy *display=reinterpret_cast<IOMobileFramebufferLegacy *>(getProvider());
+            IOUserClient *created=nullptr;
+            inFamily=true;
+            IOReturn made=display?display->IOMobileFramebufferLegacy::newUserClient(current_task(),nullptr,0,&created):kIOReturnNoDevice;
+            inFamily=false;
+            IOLog("ios16: cli: family translator -> %#x client=%p\n",(unsigned)made,(void *)created);
+            if(made==kIOReturnSuccess && created)family=created;else return kIOReturnNoDevice;
+        }
+        if(!family)return kIOReturnNoDevice;
+        inFamily=true;
+        IOReturn answer=family->externalMethod(selector,args,nullptr,nullptr,nullptr);
+        inFamily=false;
+        *status=answer;
+        return answer;
+    }
     bool initWithTask(task_t task,void *security,UInt32 type,OSDictionary *properties) override {
         if(!IOUserClient::initWithTask(task,security,type,properties))return false;
         clientTask=task;
@@ -184,31 +214,18 @@ public:
         *memory=descriptor;
         return kIOReturnSuccess;
     }
-    // Probe: the family client knows what a selector means, and it is the only way to learn the layout of
-    // the 3084-byte display structure without guessing.  It is created once per client and never stopped
-    // (its teardown wedges this kernel).
-    static IOUserClient *proxy;   // defined below the class
-    IOReturn proxyMethod(uint32_t selector,IOExternalMethodArguments *args) {
-        if(!proxy) {
-            IOMobileFramebufferLegacy *display=(IOMobileFramebufferLegacy *)getProvider();
-            IOUserClient *created=nullptr;
-            if(display && display->newUserClient(current_task(),nullptr,0,&created)==kIOReturnSuccess)proxy=created;
-            IOLog("ios16: cli: proxy=%p\n",(void *)proxy);
-        }
-        if(!proxy)return kIOReturnUnsupported;
-        return proxy->externalMethod(selector,args,nullptr,nullptr,nullptr);
-    }
+    // Every selector goes through the family's own user client first: it is the code the render server was
+    // written against, so its selector table, its argument layouts and its swap queue are right by
+    // construction, and it runs against this display (its provider), whose overrides do the scanout.
+    // Only when it has nothing to say does this backend answer on its own.
     IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
                             OSObject *target,void *ref) override {
-        if(selector==27 && args && args->structureOutput && args->structureOutputSize>=16) {
-            IOReturn pr=proxyMethod(selector,args);
-            const uint32_t *w=(const uint32_t *)args->structureOutput;
-            IOLog("ios16: cli: proxy27 -> %#x %#x %#x %#x %#x %#x %#x %#x %#x\n",(unsigned)pr,
-                  w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7]);
-        }
-        IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u\n",(unsigned)selector,
+        IOReturn familyStatus=kIOReturnNoDevice;
+        const IOReturn forwarded=familyMethod(selector,args,&familyStatus);
+        IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u family=%#x\n",(unsigned)selector,
               args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
-              args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0);
+              args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0,
+              (unsigned)familyStatus);
         if(args) {
             // What the caller actually asked: the scalar words, then the head of any structure input.
             for(uint32_t i=0;i<args->scalarInputCount && i<6;i++)
@@ -220,11 +237,39 @@ public:
                       n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
             }
         }
+        switch(selector) {
+        case 8:     // getDisplaySize: this backend's own geometry, always.
+            if(args && args->scalarOutput && args->scalarOutputCount>=2) {
+                args->scalarOutput[0]=gDisplayWidth;args->scalarOutput[1]=gDisplayHeight;
+            }
+            IOLog("ios16: cli: size -> %ux%u\n",(unsigned)gDisplayWidth,(unsigned)gDisplayHeight);
+            return kIOReturnSuccess;
+        case 9: {   // setVSyncNotifications: the translator queued the client, the tick has to be armed.
+            void *display=getProvider();
+            if(gVsyncWanted && gVsyncWanted(display))
+                IOLog("ios16: cli: vsync client registered\n");
+            else
+                IOLog("ios16: cli: vsync client NOT registered (family=%#x)\n",(unsigned)familyStatus);
+            if(gArmVsync)gArmVsync(display);
+            return kIOReturnSuccess;
+        }
+        case 18:    // isMainDisplay
+            if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
+            return kIOReturnSuccess;
+        case 7:     // getId
+            if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
+            return kIOReturnSuccess;
+        case 6: case 4: case 5: case 3:
+            // swap begin/end/wait and the default surface: the translator owns the request pool, and the
+            // display owns the scanout, so its answer is the only truthful one.
+            return forwarded;
+        case 12: case 15: case 19: case 22: case 33: case 50: case 84: case 74: case 79: case 29: case 28: case 57:
+            return kIOReturnSuccess;
+        }
         return kIOReturnSuccess;
     }
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
-IOUserClient *NativeLegacyClient::proxy=nullptr;
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -399,6 +444,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
     }
 public:
+    // For the client: a registration it forwarded to the translator only queues the client; the tick has
+    // to be armed separately, and this is the gate-safe way to ask.
+    static void armVsyncThunk(void *display) {static_cast<NativeLegacyDisplay *>(display)->armVsync();}
+    static bool vsyncWantedThunk(void *display) {return static_cast<NativeLegacyDisplay *>(display)->vsyncWanted();}
     // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.
     void gpuComplete(int status) {
         struct Args {NativeLegacyDisplay *display;int status;} args={this,status};
@@ -436,6 +485,7 @@ public:
         if(!startDisplay(provider)){IOLog("ios16: drv: startDisplay failed\n");return false;}
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
+        gArmVsync=&NativeLegacyDisplay::armVsyncThunk;gVsyncWanted=&NativeLegacyDisplay::vsyncWantedThunk;
         startVsync();startDirect();
         // IOService::start() itself publishes nothing (it is an empty "return true" in this kernel): a service only becomes
         // visible to IOServiceGetMatchingServices -- which is how every graphics client finds the display -- once
@@ -844,19 +894,10 @@ public:
         IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
         if(!client)return kIOReturnBadArgument;
-        // Our own client: the family's IOMobileFramebufferUserClient is the one every client class policy
-        // expects, but its teardown wedges this kernel, and it answers Unsupported for most selectors
-        // because its internal surface/mode state was never built (we start the display ourselves).
-        // This one stays alive and reports exactly what the render server asks for.
-        {
-            IOUserClient *family=nullptr;
-            IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,&family);
-            IOLog("ios16: drv: family newUserClient -> %#x client=%p\n",(unsigned)status,(void *)family);
-            if(status==kIOReturnSuccess && family) {
-                *client=family;native_legacy_client_observed(status,family);return status;
-            }
-            if(family)family->release();
-        }
+        // Our own client only.  Handing out the family's IOMobileFramebufferUserClient is what froze the
+        // kernel in run139/run140/run143: the first client that closes (MobileGestaltHelper's) reaches
+        // IOMobileFramebufferUserClient::stop and never returns.  Our client keeps a hidden family client
+        // of its own as a translator and never stops it.
         NativeLegacyClient *handler=new NativeLegacyClient;
         if(!handler)return kIOReturnNoMemory;
         IOUserClient *base=reinterpret_cast<IOUserClient *>(handler);
@@ -875,7 +916,7 @@ public:
     // layout, so the pair came back 0x0.  Keep the mode in this subclass instead: the two are only
     // ever used together (startHardware stores, the family and the clients read).
     uint32_t bootWidth=0,bootHeight=0;
-    void installBootDimensions(uint32_t width,uint32_t height) {bootWidth=width;bootHeight=height;}
+    void installBootDimensions(uint32_t width,uint32_t height) {bootWidth=width;bootHeight=height;gDisplayWidth=width;gDisplayHeight=height;}
     void getDisplayDimensions(uint32_t *width,uint32_t *height) override {
         if(width)*width=bootWidth;
         if(height)*height=bootHeight;
