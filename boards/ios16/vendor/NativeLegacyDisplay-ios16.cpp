@@ -728,20 +728,29 @@ public:
     bool startHardware() override {
         unsigned enabled=0;
         PE_parse_boot_argn("offline-legacy-gop",&enabled,sizeof(enabled));
-        if(enabled!=1)return false;
+        IOLog("ios16: hw: enter gop=%u\n",(unsigned)enabled);
+        if(enabled!=1){IOLog("ios16: hw: offline-legacy-gop not 1\n");return false;}
         PE_Video video={};IOService *provider=getProvider();
-        if(!provider || PE_current_console(&video) || !video.v_baseAddr ||
+        int console=provider?PE_current_console(&video):-1;
+        IOLog("ios16: hw: provider=%p console=%d base=%#llx %ux%u depth=%u display=%u\n",(void *)provider,console,
+              (unsigned long long)video.v_baseAddr,(unsigned)video.v_width,(unsigned)video.v_height,(unsigned)video.v_depth,(unsigned)video.v_display);
+        if(!provider || console || !video.v_baseAddr ||
            !video.v_width || !video.v_height || video.v_depth!=32 || video.v_rotate ||
            video.v_width>16384 || video.v_height>16384 || video.v_rowBytes<video.v_width*4 ||
-           video.v_rowBytes>UINT64_MAX/video.v_height)return false;
+           video.v_rowBytes>UINT64_MAX/video.v_height){IOLog("ios16: hw: video geometry refused\n");return false;}
         IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
-        if(!mapping)return false;
+        IOLog("ios16: hw: mapping=%p\n",(void *)mapping);
+        if(!mapping){IOLog("ios16: hw: provider offered no device memory index 0\n");return false;}
         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
                    mapping->getLength()==video.v_rowBytes*video.v_height;
+        IOLog("ios16: hw: map pa=%#llx want=%#llx len=%llu wantlen=%llu valid=%d\n",
+              (unsigned long long)mapping->getPhysicalAddress(),(unsigned long long)video.v_baseAddr,
+              (unsigned long long)mapping->getLength(),(unsigned long long)(video.v_rowBytes*video.v_height),(int)valid);
         if(valid) {
             installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
             valid=width==video.v_width && height==video.v_height;
+            IOLog("ios16: hw: dimensions %ux%u valid=%d\n",(unsigned)width,(unsigned)height,(int)valid);
             if(valid) {
                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
                 valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
