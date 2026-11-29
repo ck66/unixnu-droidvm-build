@@ -819,7 +819,7 @@ public:
         }
         *client=handler;
         IOLog("ios16: drv: newUserClient -> 0 client=%p\n",(void *)handler);
-        native_legacy_client_observed(kIOReturnSuccess,handler);
+        native_legacy_client_observed(kIOReturnSuccess,(IOUserClient *)handler);
         return kIOReturnSuccess;
     }
     // iOS 16 board: the generated header's installBootDimensions writes the 21H461 field offsets
