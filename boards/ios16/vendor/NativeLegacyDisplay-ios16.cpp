@@ -187,10 +187,10 @@ public:
     // Probe: the family client knows what a selector means, and it is the only way to learn the layout of
     // the 3084-byte display structure without guessing.  It is created once per client and never stopped
     // (its teardown wedges this kernel).
-    static IOUserClient *proxy;
+    static IOUserClient *proxy;   // defined below the class
     IOReturn proxyMethod(uint32_t selector,IOExternalMethodArguments *args) {
         if(!proxy) {
-            IOMobileFramebufferLegacy *display=OSDynamicCast(IOMobileFramebufferLegacy,getProvider());
+            IOMobileFramebufferLegacy *display=(IOMobileFramebufferLegacy *)getProvider();
             IOUserClient *created=nullptr;
             if(display && display->newUserClient(current_task(),nullptr,0,&created)==kIOReturnSuccess)proxy=created;
             IOLog("ios16: cli: proxy=%p\n",(void *)proxy);
@@ -224,6 +224,7 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
+IOUserClient *NativeLegacyClient::proxy=nullptr;
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
