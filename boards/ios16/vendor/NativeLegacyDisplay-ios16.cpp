@@ -792,16 +792,17 @@ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
 // parent_match=0).  Allocate the object with the *real* metaclass instead, run the real constructor
 // (which stores that metaclass and the family vptr), then install our overrides' vtable on top.
 // The layout is the family's own (our class is 8 bytes larger, so the allocation is wide enough).
+extern char __ZTV19NativeLegacyDisplay[];
 extern "C" IOService *native_legacy_display_allocate(void) {
     const OSSymbol *name=OSSymbol::withCString("IOMobileFramebufferLegacy");
-    OSMetaClass *meta=name?OSMetaClass::getMetaClassWithName(name):nullptr;
+    const OSMetaClass *meta=name?OSMetaClass::getMetaClassWithName(name):nullptr;
     if(name)name->release();
     if(!meta){IOLog("ios16: alloc: no IOMobileFramebufferLegacy metaclass\n");return nullptr;}
     typedef void (*Ctor)(void *,const OSMetaClass *);
     void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
     if(!memory){IOLog("ios16: alloc: out of memory\n");return nullptr;}
     ((Ctor)0xfffffff004c0bbbc)(memory,meta);
-    *(void **)memory=(void *)&__ZTV19NativeLegacyDisplay[2];
+    *(void **)memory=(void *)(__ZTV19NativeLegacyDisplay+16);
     IOLog("ios16: alloc: real metaclass %p object %p\n",(void *)meta,memory);
     return (IOService *)memory;
 }
