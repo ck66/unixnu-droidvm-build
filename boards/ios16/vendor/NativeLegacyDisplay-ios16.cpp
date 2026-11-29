@@ -734,6 +734,16 @@ public:
         IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);
         native_legacy_client_observed(status,status==kIOReturnSuccess && client?*client:nullptr);return status;
     }
+    // iOS 16 board: the generated header's installBootDimensions writes the 21H461 field offsets
+    // (+5808/+5812) into an object that is 6664 bytes here, and the original getter reads its own
+    // layout, so the pair came back 0x0.  Keep the mode in this subclass instead: the two are only
+    // ever used together (startHardware stores, the family and the clients read).
+    uint32_t bootWidth=0,bootHeight=0;
+    void installBootDimensions(uint32_t width,uint32_t height) {bootWidth=width;bootHeight=height;}
+    void getDisplayDimensions(uint32_t *width,uint32_t *height) override {
+        if(width)*width=bootWidth;
+        if(height)*height=bootHeight;
+    }
     bool startHardware() override {
         unsigned enabled=0;
         PE_parse_boot_argn("offline-legacy-gop",&enabled,sizeof(enabled));
