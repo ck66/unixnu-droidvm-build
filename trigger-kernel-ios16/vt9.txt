@@ -1,0 +1,1 @@
+vt9 2026-11-29: 5-arg newUserClient
