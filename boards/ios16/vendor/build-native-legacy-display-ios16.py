@@ -182,8 +182,13 @@ old=candidate.read_bytes();old_image=macho(old)
 names={n:v for v,group in exports(old,old_image).items() for n in group}
 def read(va,n):
     at=backed_offset(old_image['segments'],va,n,len(old));return old[at:at+n]
-bindings={'__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass':0xfffffff0057865cc,
-          '__ZN25IOMobileFramebufferLegacyD2Ev':0xfffffff005786618,
+# iOS 16 board: the addresses in this kernel's __LINKINFO are the *reference plan's*, not this
+# image's.  The legacy constructor they name (0x57865cc) is a zero page here -- calling it is what
+# froze the boot at "allocating" -- while the real constructor sits at 0x4c0bbbc (prologue
+# sub sp,sp,#0x30 / stp x29,x30, and it stores the legacy vptr).  The destructor, the vsync sender
+# and setDisplayRefreshProperties are stale the same way, so they are left to the weak stand-ins in
+# the board stub instead of being pointed at zero pages.
+bindings={'__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass':0xfffffff004c0bbbc,
           '__ZN25IOMobileFramebufferLegacy10gMetaClassE':0xfffffff006b35940,
           '__ZTV25IOMobileFramebufferLegacy':int(audit['legacy_vptr'],16)-16}
 owned=[];native=[]
@@ -217,7 +222,8 @@ require(read(0xfffffff005796720,16)==bytes.fromhex('ff0302d1fd7b07a9fdc30191a083
         read(0xfffffff00579685c,16)==bytes.fromhex('e2230091c3008052240080521684ff97') and
         read(0xfffffff005795fbc,4)==bytes.fromhex('0ab182d2'),
         'Original vsync sender, its +5592 queue and six-word drop-allowed async send')
-bindings['_native_legacy_vsync_notify']=0xfffffff005796720
+# ios16: the vsync sender's reference address is a zero page here; the stub answers instead.
+# bindings['_native_legacy_vsync_notify']=0xfffffff005796720
 # Slot 301 fills the six refresh words that setDisplayRefreshProperties publishes as IOMFBDisplayRefresh (minimum interval, its mach
 # time, maximum interval, its mach time, step, its mach time; intervals in 32.32 seconds): the generic body fixes the minimum at
 # 0x04444444 (1/60 s), and the render server paces its display timer by it.
@@ -229,7 +235,8 @@ require(int(methods[301]['address'],16)==0xfffffff00579ea5c and read(0xfffffff00
 require(read(0xfffffff00579ebb8,16)==bytes.fromhex('ff0302d1fd7b07a9fdc30191a0031ff8') and
         read(0xfffffff00579ed54,16)==bytes.fromhex('086540f90173ff90218c0c9100013fd6'),
         'Original setDisplayRefreshProperties publishing IOMFBDisplayRefresh through setProperty')
-bindings['_native_legacy_set_refresh_properties']=0xfffffff00579ebb8
+# ios16: setDisplayRefreshProperties' reference address is a zero page here; the stub answers.
+# bindings['_native_legacy_set_refresh_properties']=0xfffffff00579ebb8
 # Both protected destructors/constructors must follow the exact original chain.
 def branch(pc):
     word=struct.unpack('<I',read(pc,4))[0];require(word&0xfc000000==0x94000000,'Actual protected base call')
@@ -529,6 +536,16 @@ void ios16_hid_input_static_init() {}
 // KeyStoreProbe calls the source event service's static initializer the same way.
 void ios16_keyevents_static_init() __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
 void ios16_keyevents_static_init() {}
+// The reference addresses for these three are zero pages in this image (see the bindings comment),
+// so the archive's calls land here instead.  A destructor that does nothing leaks the display
+// object once, at boot; the vsync sender and the refresh publisher going quiet means the render
+// server keeps its own 1/60 s heartbeat, which is the documented fallback.
+void ios16_legacy_dtor() __asm__("__ZN25IOMobileFramebufferLegacyD2Ev");
+void ios16_legacy_dtor() {}
+void ios16_legacy_vsync_sender() __asm__("_native_legacy_vsync_notify");
+void ios16_legacy_vsync_sender() {}
+void ios16_legacy_refresh_publisher() __asm__("_native_legacy_set_refresh_properties");
+void ios16_legacy_refresh_publisher() {}
 // Answers the probe's question from the outside: the allocated object's own metaclass knows the
 // real instance size, which is what the generated header has to match.
 extern volatile unsigned long long native_legacy_object __attribute__((weak));
