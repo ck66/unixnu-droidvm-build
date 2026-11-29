@@ -792,18 +792,26 @@ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
 // parent_match=0).  Allocate the object with the *real* metaclass instead, run the real constructor
 // (which stores that metaclass and the family vptr), then install our overrides' vtable on top.
 // The layout is the family's own (our class is 8 bytes larger, so the allocation is wide enough).
-extern char __ZTV19NativeLegacyDisplay[];
 extern "C" IOService *native_legacy_display_allocate(void) {
     const OSSymbol *name=OSSymbol::withCString("IOMobileFramebufferLegacy");
     const OSMetaClass *meta=name?OSMetaClass::getMetaClassWithName(name):nullptr;
     if(name)name->release();
     if(!meta){IOLog("ios16: alloc: no IOMobileFramebufferLegacy metaclass\n");return nullptr;}
+    // Our overrides' vtable, taken from a throwaway instance: the class's vtable symbol is local to
+    // its own object file, and getMetaClass() is a per-class static, so the published object has to
+    // be a real IOMobileFramebufferLegacy with our dispatch table written over its vptr.
+    static void *overrides=nullptr;
+    if(!overrides){
+        NativeLegacyDisplay *sample=new NativeLegacyDisplay;
+        if(sample){overrides=*(void **)sample;sample->release();}
+    }
+    if(!overrides){IOLog("ios16: alloc: no overrides table\n");return nullptr;}
     typedef void (*Ctor)(void *,const OSMetaClass *);
     void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
     if(!memory){IOLog("ios16: alloc: out of memory\n");return nullptr;}
     ((Ctor)0xfffffff004c0bbbc)(memory,meta);
-    *(void **)memory=(void *)(__ZTV19NativeLegacyDisplay+16);
-    IOLog("ios16: alloc: real metaclass %p object %p\n",(void *)meta,memory);
+    *(void **)memory=overrides;
+    IOLog("ios16: alloc: real metaclass %p vtable %p object %p\n",(void *)meta,overrides,memory);
     return (IOService *)memory;
 }
 extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
