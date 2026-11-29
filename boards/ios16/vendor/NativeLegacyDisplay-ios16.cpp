@@ -156,27 +156,35 @@ static bool (*gVsyncWanted)(void *)=nullptr;
 // acts on our provider, so its answers come from this display.  It is created through the family's own
 // newUserClient (a qualified call, or our override would recurse into itself) and it is never stopped:
 // its stop path is what freezes this kernel.
-// One per client: the family's handlers key their notifications and request pool on the task that opened it.
+// It belongs to the *kernel* task, not to whoever opened the display: a client opened for a user task is
+// terminated when that task exits, which runs the same clientStop that freezes this kernel (k144: the
+// framebuffer opened by MobileGestaltHelper made one, and the guest died the moment pid 97 went away).
+// One translator serves every client; it only stores per-selector state that this display owns anyway.
+static IOUserClient *gTranslator=nullptr;
+extern "C" { extern task_t kernel_task; }
 class NativeLegacyClient : public IOUserClient {
     OSDeclareDefaultStructors(NativeLegacyClient)
     task_t clientTask=nullptr;
-    IOUserClient *family=nullptr;
-    bool inFamily=false;
+    static bool inFamily;
 public:
     // A selector forwarded to the translator, which must not lead back into this method.
     IOReturn familyMethod(uint32_t selector,IOExternalMethodArguments *args,IOReturn *status) {
-        if(!family && !inFamily) {
+        if(!gTranslator && !inFamily) {
             IOMobileFramebufferLegacy *display=reinterpret_cast<IOMobileFramebufferLegacy *>(getProvider());
             IOUserClient *created=nullptr;
             inFamily=true;
-            IOReturn made=display?display->IOMobileFramebufferLegacy::newUserClient(current_task(),nullptr,0,&created):kIOReturnNoDevice;
+            IOReturn made=display?display->IOMobileFramebufferLegacy::newUserClient(kernel_task,nullptr,0,&created):kIOReturnNoDevice;
+            if((made!=kIOReturnSuccess || !created) && display) {
+                IOLog("ios16: cli: translator refused kernel_task (%#x), using the caller\n",(unsigned)made);
+                made=display->IOMobileFramebufferLegacy::newUserClient(current_task(),nullptr,0,&created);
+            }
             inFamily=false;
             IOLog("ios16: cli: family translator -> %#x client=%p\n",(unsigned)made,(void *)created);
-            if(made==kIOReturnSuccess && created)family=created;else return kIOReturnNoDevice;
+            if(made==kIOReturnSuccess && created)gTranslator=created;else return kIOReturnNoDevice;
         }
-        if(!family)return kIOReturnNoDevice;
+        if(!gTranslator)return kIOReturnNoDevice;
         inFamily=true;
-        IOReturn answer=family->externalMethod(selector,args,nullptr,nullptr,nullptr);
+        IOReturn answer=gTranslator->externalMethod(selector,args,nullptr,nullptr,nullptr);
         inFamily=false;
         *status=answer;
         return answer;
@@ -270,6 +278,7 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
+bool NativeLegacyClient::inFamily=false;
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
