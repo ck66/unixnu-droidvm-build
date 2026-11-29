@@ -1,0 +1,1 @@
+start 2026-11-29: fallback to IOService::start + startHardware
