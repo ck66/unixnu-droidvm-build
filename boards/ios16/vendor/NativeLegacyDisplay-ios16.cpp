@@ -752,13 +752,12 @@ public:
         IOLog("ios16: drv: close client=%p options=%#x\n",(void *)forClient,(unsigned)options);
         IOMobileFramebufferLegacy::close(forClient,options);
     }
-    // xnu-8796's IOServiceOpen calls the five-argument form (with a properties dictionary); the old
-    // four-argument signature is not a virtual here, so overriding it silently did nothing and none of
-    // the client telemetry ever ran.
-    IOReturn newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **client) override {
-        IOLog("ios16: drv: newUserClient type=%u\n",(unsigned)type);
+    // The four-argument form is the virtual here (IOService keeps the properties-dictionary overload
+    // non-virtual and forwards to it), so this is the hook IOServiceOpen actually lands on.
+    IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {
+        IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
-        IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,properties,client);
+        IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);
         IOLog("ios16: drv: newUserClient -> %#x client=%p\n",(unsigned)status,client?(void *)*client:nullptr);
         native_legacy_client_observed(status,status==kIOReturnSuccess && client?*client:nullptr);return status;
     }
