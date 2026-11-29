@@ -355,8 +355,17 @@ public:
     }
     bool startDisplay(IOService *provider) {
         IOLog("ios16: drv: original start begin\n");
-        if(!IOMobileFramebufferLegacy::start(provider)){IOLog("ios16: drv: original start returned false\n");return false;}
-        IOLog("ios16: drv: original start ok\n");
+        bool base=IOMobileFramebufferLegacy::start(provider);
+        IOLog("ios16: drv: original start returned %d\n",(int)base);
+        if(!base) {
+            // On this board the family's start gives up before it ever reaches startHardware (it
+            // expects an AppleARMIODevice provider with panel resources).  Do the two things the
+            // display path needs from it: bring the service up, then map the loader's framebuffer.
+            if(!IOService::start(provider)){IOLog("ios16: drv: IOService::start failed\n");return false;}
+            IOLog("ios16: drv: IOService::start ok, calling startHardware\n");
+            if(!startHardware()){IOLog("ios16: drv: startHardware failed\n");return false;}
+            IOLog("ios16: drv: startHardware ok primary=%d mapping=%d\n",(int)primary,(int)(bootMapping!=NULL));
+        }
         if(primary && bootMapping)announcePoweredByFirmware();
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-pm",&enabled,sizeof(enabled));
         if(!enabled)return true;
