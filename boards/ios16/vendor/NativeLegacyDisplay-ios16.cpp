@@ -203,7 +203,7 @@ public:
         if(selector==27 && args && args->structureOutput && args->structureOutputSize>=16) {
             IOReturn pr=proxyMethod(selector,args);
             const uint32_t *w=(const uint32_t *)args->structureOutput;
-            IOLog("ios16: cli: proxy27 -> %#x %#x %#x %#x %#x %#x %#x %#x\n",(unsigned)pr,
+            IOLog("ios16: cli: proxy27 -> %#x %#x %#x %#x %#x %#x %#x %#x %#x\n",(unsigned)pr,
                   w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7]);
         }
         IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u\n",(unsigned)selector,
