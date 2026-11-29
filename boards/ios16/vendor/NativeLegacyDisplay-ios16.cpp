@@ -342,7 +342,13 @@ public:
         if(!startDisplay(provider)){IOLog("ios16: drv: startDisplay failed\n");return false;}
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
-        startVsync();startDirect();IOLog("ios16: drv: started\n");return true;
+        startVsync();startDirect();
+        // IOService::start() itself publishes nothing (it is an empty "return true" in this kernel): a service only becomes
+        // visible to IOServiceGetMatchingServices -- which is how every graphics client finds the display -- once
+        // registerService() runs.  The family's own start did that, and we never reach it (it refuses a non-AppleARMIODevice
+        // provider), so nothing has ever registered this display.  Do it here, now that the hardware, the layer and vsync are up.
+        registerService();
+        IOLog("ios16: drv: started\n");return true;
     }
     // CoreAnimation reads how many layers the display scans out from IOMFBNumLayers (MaxNumLayers). Without the property it may hand a
     // full-screen layer (an app's Metal layer) to the display as a detached layer of its own, copied through the IOSurfaceAccelerator
@@ -397,13 +403,12 @@ public:
     // The explicit offline system-client experiment publishes only the real
     // GOP mode. Unknown backend calls retain their stop-with-caller guards.
     void registerService(IOOptionBits options=0) override {
-        unsigned enabled=0;PE_parse_boot_argn("offline-legacy-register",&enabled,sizeof(enabled));
-        if(enabled!=1)native_legacy_backend_guard(84,this,__builtin_return_address(0));
-        // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
-        // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only for a refresh rate above 60 Hz.
+        // Registration is exactly what this display needs (it is how the graphics clients find it), so it is
+        // no longer an audit-worthy unknown: publish, and record what the registry ends up holding.
         unsigned hz=native_legacy_refresh_hz();
         if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);
         IOService::registerService(options);native_legacy_registration_observed(this);
+        IOLog("ios16: drv: registered as %s\n",getMetaClass()->getClassName());
     }
     bool isMainDisplay() override {return primary;}
     // The render server paces its display timer by the minimum refresh interval in IOMFBDisplayRefresh (int-209: no vsync client ever
@@ -728,6 +733,16 @@ public:
     IOReturn supportedFrameInfo(uint32_t,uint32_t *count,char *key,uint32_t *mask) override {
         if(!count || !key || !mask)return kIOReturnBadArgument;
         *count=0;*mask=0;bzero(key,64);return kIOReturnUnsupported;
+    }
+    // Any userland open (IOServiceOpen) lands here first; logging it separates "nothing looks for the
+    // display" from "something looks and the client cannot be made".
+    IOReturn open(IOService *forClient,IOOptionBits options,void *arg) override {
+        IOLog("ios16: drv: open client=%p options=%#x\n",(void *)forClient,(unsigned)options);
+        return IOMobileFramebufferLegacy::open(forClient,options,arg);
+    }
+    void close(IOService *forClient,IOOptionBits options) override {
+        IOLog("ios16: drv: close client=%p options=%#x\n",(void *)forClient,(unsigned)options);
+        IOMobileFramebufferLegacy::close(forClient,options);
     }
     IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {
         native_legacy_client_enter(task,type);
