@@ -158,6 +158,13 @@ if _src.exists():
     if 'applyStateRequest(&request,false);' in _t:
         _t=_t.replace('applyStateRequest(&request,false);','(void)request; /* state setter slot undetermined on this class */')
         _src.write_text(_t); print('ios16: parked announcePoweredByFirmware (slot undetermined)')
+# iOS 16 board: compile this board's checkpointed driver in place, so the log says which check
+# inside start()/startDisplay() refuses (the probe reached attach and the display then detached).
+_drv=ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
+_drv_staged=Path(__file__).resolve().parent/'NativeLegacyDisplay-ios16.cpp'
+if _drv_staged.exists() and _drv.exists():
+    _drv.write_text(_drv_staged.read_text())
+    print('ios16: checkpointed display driver staged')
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeLegacyDisplay'],text=True),end='')
 obj=OUT/'NativeLegacyDisplay.o';raw=obj.read_bytes();image=macho(raw)
 st=next(p for c,p,_ in image['commands'] if c==2);sy,count,strings,_=struct.unpack_from('<4I',raw,st+8);symbols=[]
