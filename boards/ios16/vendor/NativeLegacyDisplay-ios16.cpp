@@ -139,6 +139,59 @@ static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
     }
     return true;
 }
+// A user client of our own.  The family's IOMobileFramebufferUserClient attaches fine but its teardown
+// wedges the kernel before it ever reaches our display (no close/stop of ours is called), and it was
+// written for the family's internal state, which a display built around the loader's framebuffer does
+// not have.  This one only has to stay alive, answer the connections the render server makes, and hand
+// out the scanout memory; every selector it is asked for is logged, which is also the only way to see
+// which IOMobileFramebuffer calls the client side actually makes.
+static uint64_t gScanoutPa=0,gScanoutBytes=0;   // the loader's GOP buffer, for client mappings
+class NativeLegacyClient : public IOUserClient {
+    OSDeclareDefaultStructors(NativeLegacyClient)
+    task_t clientTask=nullptr;
+public:
+    bool initWithTask(task_t task,void *security,UInt32 type,OSDictionary *properties) override {
+        if(!IOUserClient::initWithTask(task,security,type,properties))return false;
+        clientTask=task;
+        IOLog("ios16: cli: initWithTask type=%u\n",(unsigned)type);
+        return true;
+    }
+    bool start(IOService *provider) override {
+        if(!IOUserClient::start(provider))return false;
+        IOLog("ios16: cli: start provider=%p\n",(void *)provider);
+        return true;
+    }
+    void stop(IOService *provider) override {
+        IOLog("ios16: cli: stop\n");
+        IOUserClient::stop(provider);
+        IOLog("ios16: cli: stop done\n");
+    }
+    void free() override {IOLog("ios16: cli: free\n");IOUserClient::free();}
+    IOReturn clientClose() override {
+        IOLog("ios16: cli: clientClose\n");
+        IOReturn status=IOUserClient::clientClose();
+        IOLog("ios16: cli: clientClose -> %#x\n",(unsigned)status);
+        return status;
+    }
+    IOReturn clientMemoryForType(UInt32 type,IOOptionBits *options,IOMemoryDescriptor **memory) override {
+        IOLog("ios16: cli: memory type=%u (%llu bytes at %#llx)\n",(unsigned)type,
+              (unsigned long long)gScanoutBytes,(unsigned long long)gScanoutPa);
+        if(!memory || !gScanoutBytes)return kIOReturnUnsupported;
+        IOMemoryDescriptor *descriptor=IOMemoryDescriptor::withPhysicalAddress(gScanoutPa,gScanoutBytes,kIODirectionOutIn);
+        if(!descriptor)return kIOReturnNoMemory;
+        if(options)*options=0;
+        *memory=descriptor;
+        return kIOReturnSuccess;
+    }
+    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
+                            OSObject *target,void *ref) override {
+        IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u\n",(unsigned)selector,
+              args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
+              args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0);
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -757,9 +810,17 @@ public:
     IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {
         IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
-        IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);
-        IOLog("ios16: drv: newUserClient -> %#x client=%p\n",(unsigned)status,client?(void *)*client:nullptr);
-        native_legacy_client_observed(status,status==kIOReturnSuccess && client?*client:nullptr);return status;
+        if(!client)return kIOReturnBadArgument;
+        NativeLegacyClient *handler=new NativeLegacyClient;
+        if(!handler)return kIOReturnNoMemory;
+        if(!handler->initWithTask(task,security,type,nullptr) || !handler->attach(this) || !handler->start(this)) {
+            IOLog("ios16: drv: client setup failed\n");
+            handler->detach(this);handler->release();return kIOReturnNoResources;
+        }
+        *client=handler;
+        IOLog("ios16: drv: newUserClient -> 0 client=%p\n",(void *)handler);
+        native_legacy_client_observed(kIOReturnSuccess,handler);
+        return kIOReturnSuccess;
     }
     // iOS 16 board: the generated header's installBootDimensions writes the 21H461 field offsets
     // (+5808/+5812) into an object that is 6664 bytes here, and the original getter reads its own
@@ -793,6 +854,7 @@ public:
               (unsigned long long)mapping->getPhysicalAddress(),(unsigned long long)video.v_baseAddr,
               (unsigned long long)mapping->getLength(),(unsigned long long)(video.v_rowBytes*video.v_height),(int)valid);
         if(valid) {
+            gScanoutPa=mapping->getPhysicalAddress();gScanoutBytes=mapping->getLength();
             installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
             valid=width==video.v_width && height==video.v_height;
