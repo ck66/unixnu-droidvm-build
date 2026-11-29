@@ -1,0 +1,1 @@
+ctor 2026-11-29: real C2 address (0x4c0bbbc), D2/vsync/refresh stubbed
