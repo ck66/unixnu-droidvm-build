@@ -1,0 +1,1 @@
+vt3 2026-11-29: family kext load + late retry
