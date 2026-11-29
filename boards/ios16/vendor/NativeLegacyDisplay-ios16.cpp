@@ -825,9 +825,35 @@ static const OSMetaClass *legacyMetaClass(const char *why) {
     IOLog("ios16: alloc(%s): IOMobileFramebufferLegacy meta=%p\n",why,(void *)meta);
     return meta;
 }
-extern "C" IOService *native_legacy_display_allocate(void) {
-    const OSMetaClass *meta=legacyMetaClass("early");
-    if(!meta)return nullptr;
+// Our class is a *shadow*: OSDefineMetaClassAndStructors gives it its own metaclass ("NativeLegacyDisplay",
+// 6672 bytes) whose getMetaClass() answers for every instance -- so registration published IOClass
+// "NativeLegacyDisplay" and metaCast("IOMobileFramebufferLegacy") answered 0, which is why no graphics
+// client could ever find the display.  The object's vptr is ours, but its metaclass is only data: point
+// that metaclass's name and superclass at the registered IOMobileFramebufferLegacy and the object becomes
+// that class for everything that matters (metaCast, IOClass, matching), while the vtable stays ours.
+// The fields are located by value -- the words in the metaclass that hold the pointers its own accessors
+// return -- so no OSMetaClass layout is assumed.
+static void adoptFamilyIdentity(IOService *object,const OSMetaClass *family) {
+    const OSMetaClass *mine=object?object->getMetaClass():nullptr;
+    if(!mine || !family || mine==family)return;
+    const void *myName=(const void *)mine->getClassName();
+    const void *realName=(const void *)family->getClassName();
+    const OSMetaClass *mySuper=mine->getSuperClass();
+    unsigned patched=0;
+    uint64_t *words=(uint64_t *)(void *)mine;
+    for(unsigned i=0;i<16;i++) {
+        if(myName && words[i]==(uint64_t)(uintptr_t)myName) {
+            words[i]=(uint64_t)(uintptr_t)realName;patched|=1;
+        } else if(mySuper && words[i]==(uint64_t)(uintptr_t)mySuper) {
+            words[i]=(uint64_t)(uintptr_t)family;patched|=2;
+        }
+    }
+    IOService *match=object->metaCast("IOMobileFramebufferLegacy");
+    IOLog("ios16: cls: mine=%p name=%s super=%p family=%p name=%s patched=%u match=%p\n",
+          (void *)mine,(const char *)myName,(void *)mySuper,(void *)family,
+          (const char *)realName,patched,(void *)match);
+}
+static IOService *buildDisplay(const char *why,const OSMetaClass *meta) {
     // Our overrides' vtable, taken from a throwaway instance: the class's vtable symbol is local to
     // its own object file, and getMetaClass() is a per-class static, so the published object has to
     // be a real IOMobileFramebufferLegacy with our dispatch table written over its vptr.
@@ -836,32 +862,28 @@ extern "C" IOService *native_legacy_display_allocate(void) {
         NativeLegacyDisplay *sample=new NativeLegacyDisplay;
         if(sample){overrides=*(void **)sample;sample->release();}
     }
-    if(!overrides){IOLog("ios16: alloc: no overrides table\n");return nullptr;}
+    if(!overrides){IOLog("ios16: alloc(%s): no overrides table\n",why);return nullptr;}
     typedef void (*Ctor)(void *,const OSMetaClass *);
     void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
-    if(!memory){IOLog("ios16: alloc: out of memory\n");return nullptr;}
+    if(!memory){IOLog("ios16: alloc(%s): out of memory\n",why);return nullptr;}
     ((Ctor)0xfffffff004c0bbbc)(memory,meta);
     *(void **)memory=overrides;
-    IOLog("ios16: alloc: real metaclass %p vtable %p object %p\n",(void *)meta,overrides,memory);
-    return (IOService *)memory;
+    IOLog("ios16: alloc(%s): real metaclass %p vtable %p object %p\n",why,(void *)meta,overrides,memory);
+    IOService *object=(IOService *)memory;
+    adoptFamilyIdentity(object,meta);
+    return object;
+}
+extern "C" IOService *native_legacy_display_allocate(void) {
+    const OSMetaClass *meta=legacyMetaClass("early");
+    if(!meta)return nullptr;
+    return buildDisplay("early",meta);
 }
 // Second chance for an allocation the early probe could not make: by the late probe the kernelcache
 // kexts load for real (IOSurface proves it), so the family class is registered and can be asked for.
 extern "C" IOService *native_legacy_display_allocate_late(void) {
     const OSMetaClass *meta=legacyMetaClass("late");
     if(!meta)return nullptr;
-    static void *overrides=nullptr;
-    if(!overrides){
-        NativeLegacyDisplay *sample=new NativeLegacyDisplay;
-        if(sample){overrides=*(void **)sample;sample->release();}
-    }
-    if(!overrides){IOLog("ios16: alloc(late): no overrides table\n");return nullptr;}
-    typedef void (*Ctor)(void *,const OSMetaClass *);
-    void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
-    if(!memory){IOLog("ios16: alloc(late): out of memory\n");return nullptr;}
-    ((Ctor)0xfffffff004c0bbbc)(memory,meta);
-    *(void **)memory=overrides;
-    IOLog("ios16: alloc(late): real metaclass %p vtable %p object %p\n",(void *)meta,overrides,memory);
-    return (IOService *)memory;
+    return buildDisplay("late",meta);
+}
 }
 extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
