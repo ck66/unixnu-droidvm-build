@@ -813,13 +813,15 @@ public:
         if(!client)return kIOReturnBadArgument;
         NativeLegacyClient *handler=new NativeLegacyClient;
         if(!handler)return kIOReturnNoMemory;
-        if(!handler->initWithTask(task,security,type,nullptr) || !handler->attach(this) || !handler->start(this)) {
+        IOUserClient *base=reinterpret_cast<IOUserClient *>(handler);
+        IOService *service=reinterpret_cast<IOService *>(handler);
+        if(!handler->initWithTask(task,security,type,nullptr) || !service->attach(this) || !base->start(this)) {
             IOLog("ios16: drv: client setup failed\n");
-            handler->detach(this);handler->release();return kIOReturnNoResources;
+            service->detach(this);return kIOReturnNoResources;
         }
-        *client=handler;
+        *client=base;
         IOLog("ios16: drv: newUserClient -> 0 client=%p\n",(void *)handler);
-        native_legacy_client_observed(kIOReturnSuccess,(IOUserClient *)handler);
+        native_legacy_client_observed(kIOReturnSuccess,base);
         return kIOReturnSuccess;
     }
     // iOS 16 board: the generated header's installBootDimensions writes the 21H461 field offsets
