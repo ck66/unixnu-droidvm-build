@@ -812,6 +812,20 @@ public:
         IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
         if(!client)return kIOReturnBadArgument;
+        // The family's client implements the whole selector set; it only ever looked broken because the
+        // IOKit sandbox refused the open (the kernel now logs and allows it).  Try it first, and keep our
+        // own client as the fallback for a family that refuses to build one.
+        {
+            IOUserClient *family=nullptr;
+            IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,&family);
+            IOLog("ios16: drv: family newUserClient -> %#x client=%p\n",(unsigned)status,(void *)family);
+            if(status==kIOReturnSuccess && family) {
+                *client=family;
+                native_legacy_client_observed(status,family);
+                return status;
+            }
+            if(family){family->release();}
+        }
         NativeLegacyClient *handler=new NativeLegacyClient;
         if(!handler)return kIOReturnNoMemory;
         IOUserClient *base=reinterpret_cast<IOUserClient *>(handler);
