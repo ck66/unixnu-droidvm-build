@@ -848,7 +848,7 @@ static void adoptFamilyIdentity(IOService *object,const OSMetaClass *family) {
             words[i]=(uint64_t)(uintptr_t)family;patched|=2;
         }
     }
-    IOService *match=object->metaCast("IOMobileFramebufferLegacy");
+    IOService *match=(IOService *)object->metaCast("IOMobileFramebufferLegacy");
     IOLog("ios16: cls: mine=%p name=%s super=%p family=%p name=%s patched=%u match=%p\n",
           (void *)mine,(const char *)myName,(void *)mySuper,(void *)family,
           (const char *)realName,patched,(void *)match);
@@ -884,6 +884,5 @@ extern "C" IOService *native_legacy_display_allocate_late(void) {
     const OSMetaClass *meta=legacyMetaClass("late");
     if(!meta)return nullptr;
     return buildDisplay("late",meta);
-}
 }
 extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
