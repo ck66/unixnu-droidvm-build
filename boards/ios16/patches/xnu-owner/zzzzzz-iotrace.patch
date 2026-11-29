@@ -18,7 +18,23 @@
  			}
  #endif
  
-@@ -4462,6 +4465,9 @@
+@@ -4436,8 +4439,13 @@
+ 					} else if (kIOReturnSuccess == res) {
+ 						client->filterForTask(owningTask, filterPolicy);
+ 					} else {
+-						IOLog("IOUC %s failed sandbox in process %s\n",
+-						    client->getMetaClass()->getClassName(), creatorNameCStr);
++						/* DROIDVM: the IOKit sandbox resolver keys on the user client class name and the
++						 * process's com.apple.security.iokit-user-client-class entitlement.  Our client is
++						 * not in that list (and cannot be: the real one is IOMobileFramebufferUserClient),
++						 * so every framebuffer open ended here.  Report it, then let the open proceed. */
++						IOLog("IOUC %s failed sandbox in process %s (%#x) -- allowing it\n",
++						    client->getMetaClass()->getClassName(), creatorNameCStr, (unsigned) res);
++						res = kIOReturnSuccess;
+ 					}
+ 				}
+ 			}
+@@ -4462,6 +4470,9 @@
  	*connection = client;
  	*result = res;
  
@@ -28,7 +44,7 @@
  	return err;
  }
  
-@@ -4479,6 +4485,7 @@
+@@ -4479,6 +4490,7 @@
  
  	IOStatisticsClientCall();
  
@@ -36,7 +52,7 @@
  	if (client->sharedInstance || OSCompareAndSwap8(0, 1, &client->closed)) {
  		IORWLockWrite(&client->lock);
  		client->clientClose();
-@@ -6330,6 +6337,8 @@
+@@ -6330,6 +6342,8 @@
  {
  	IOReturn ret;
  
@@ -45,7 +61,7 @@
  	if (defaultLocking) {
  		if (defaultLockingSingleThreadExternalMethod) {
  			IORWLockWrite(&lock);
-@@ -6345,6 +6354,7 @@
+@@ -6345,6 +6359,7 @@
  	if (defaultLocking) {
  		IORWLockUnlock(&lock);
  	}
