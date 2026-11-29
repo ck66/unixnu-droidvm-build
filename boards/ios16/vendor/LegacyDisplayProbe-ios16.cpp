@@ -653,6 +653,13 @@ void native_legacy_display_late_probe(void) {
                     if(started && phase==4) {
                         activeLegacyDisplay=display;activeGOPNub=nub;native_legacy_stage=10;
                         {
+                            // What a client's IOServiceGetMatchingService("IOMobileFramebuffer") will find.
+                            OSDictionary *m=IOService::serviceMatching("IOMobileFramebuffer");
+                            IOService *found=m?IOService::waitForMatchingService(m,100000000ULL):nullptr;
+                            IOLog("ios16: probe: class match IOMobileFramebuffer -> %p\n",(void *)found);
+                            OSSafeReleaseNULL(found);OSSafeReleaseNULL(m);
+                        }
+                        {
                             unsigned gpu=0;PE_parse_boot_argn("sheng-fb-gpu",&gpu,sizeof gpu);
                             if(gpu==1) {
                                 IOService *handoff=native_gop_presenter_create();
