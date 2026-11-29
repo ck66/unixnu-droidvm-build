@@ -786,5 +786,23 @@ public:
 #undef LEAF
 };
 OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
-IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}
+// iOS 16 board: this kernel already carries the genuine IOMobileFramebufferLegacy (prelinked), so
+// an instance of our own subclass registers under a shadow class: metaCast("IOMobileFramebufferLegacy")
+// answers 0 and nothing in the graphics stack can match the service (the probe reported
+// parent_match=0).  Allocate the object with the *real* metaclass instead, run the real constructor
+// (which stores that metaclass and the family vptr), then install our overrides' vtable on top.
+// The layout is the family's own (our class is 8 bytes larger, so the allocation is wide enough).
+extern "C" IOService *native_legacy_display_allocate(void) {
+    const OSSymbol *name=OSSymbol::withCString("IOMobileFramebufferLegacy");
+    OSMetaClass *meta=name?OSMetaClass::getMetaClassWithName(name):nullptr;
+    if(name)name->release();
+    if(!meta){IOLog("ios16: alloc: no IOMobileFramebufferLegacy metaclass\n");return nullptr;}
+    typedef void (*Ctor)(void *,const OSMetaClass *);
+    void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
+    if(!memory){IOLog("ios16: alloc: out of memory\n");return nullptr;}
+    ((Ctor)0xfffffff004c0bbbc)(memory,meta);
+    *(void **)memory=(void *)&__ZTV19NativeLegacyDisplay[2];
+    IOLog("ios16: alloc: real metaclass %p object %p\n",(void *)meta,memory);
+    return (IOService *)memory;
+}
 extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
