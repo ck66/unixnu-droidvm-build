@@ -305,8 +305,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void stopVsync() {
         if(!vsyncTimer)return;
+        IOLog("ios16: drv: stopVsync\n");
         vsyncTimer->cancelTimeout();
-        if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(vsyncTimer);
+        // Removing an event source from inside the work loop that is running this call deadlocks on the
+        // loop's gate, which is what a client teardown looks like from the loop thread.
+        if(IOWorkLoop *loop=getWorkLoop()){if(loop->inGate())IOLog("ios16: drv: stopVsync in gate\n");else loop->removeEventSource(vsyncTimer);}
         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
     }
 public:
@@ -319,15 +322,20 @@ public:
         };
         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
     }
-    void free() override {stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
+    void free() override {IOLog("ios16: drv: free\n");stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
     void stop(IOService *provider) override {
+        IOLog("ios16: drv: stop enter provider=%p\n",(void *)provider);
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
         directToBoot();latchRequest=nullptr;pendingSlot=-1;
         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
         directOn=false;
         if(logicalPM){PMstop();logicalPM=false;}
-        primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);
+        primary=false;
+        IOLog("ios16: drv: stop family\n");
+        IOMobileFramebufferLegacy::stop(provider);
+        IOLog("ios16: drv: stop done\n");
+        OSSafeReleaseNULL(bootMapping);
     }
     // The panel is already lit by the firmware's GOP framebuffer, which is the one thing the original code's power-state word (the "powered" word
     // of the state pair) is meant to say; the platform subclass that normally writes it is not part of this
