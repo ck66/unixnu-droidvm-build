@@ -184,8 +184,28 @@ public:
         *memory=descriptor;
         return kIOReturnSuccess;
     }
+    // Probe: the family client knows what a selector means, and it is the only way to learn the layout of
+    // the 3084-byte display structure without guessing.  It is created once per client and never stopped
+    // (its teardown wedges this kernel).
+    static IOUserClient *proxy;
+    IOReturn proxyMethod(uint32_t selector,IOExternalMethodArguments *args) {
+        if(!proxy) {
+            IOMobileFramebufferLegacy *display=OSDynamicCast(IOMobileFramebufferLegacy,getProvider());
+            IOUserClient *created=nullptr;
+            if(display && display->newUserClient(current_task(),nullptr,0,&created)==kIOReturnSuccess)proxy=created;
+            IOLog("ios16: cli: proxy=%p\n",(void *)proxy);
+        }
+        if(!proxy)return kIOReturnUnsupported;
+        return proxy->externalMethod(selector,args,nullptr,nullptr,nullptr);
+    }
     IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
                             OSObject *target,void *ref) override {
+        if(selector==27 && args && args->structureOutput && args->structureOutputSize>=16) {
+            IOReturn pr=proxyMethod(selector,args);
+            const uint32_t *w=(const uint32_t *)args->structureOutput;
+            IOLog("ios16: cli: proxy27 -> %#x %#x %#x %#x %#x %#x %#x %#x\n",(unsigned)pr,
+                  w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7]);
+        }
         IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u\n",(unsigned)selector,
               args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
               args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0);
