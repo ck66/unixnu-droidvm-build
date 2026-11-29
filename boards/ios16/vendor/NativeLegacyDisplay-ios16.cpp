@@ -189,6 +189,17 @@ public:
         IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u\n",(unsigned)selector,
               args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
               args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0);
+        if(args) {
+            // What the caller actually asked: the scalar words, then the head of any structure input.
+            for(uint32_t i=0;i<args->scalarInputCount && i<6;i++)
+                IOLog("ios16: cli:   in[%u]=%#llx\n",(unsigned)i,(unsigned long long)args->scalarInput[i]);
+            if(args->structureInput && args->structureInputSize>=4) {
+                const uint32_t *w=(const uint32_t *)args->structureInput;
+                uint32_t n=args->structureInputSize/4;if(n>8)n=8;
+                IOLog("ios16: cli:   struct=%#x %#x %#x %#x %#x %#x %#x %#x\n",n>0?w[0]:0,n>1?w[1]:0,
+                      n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
+            }
+        }
         return kIOReturnSuccess;
     }
 };
@@ -812,29 +823,10 @@ public:
         IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
         if(!client)return kIOReturnBadArgument;
-        // The family's client implements the whole selector set; it only ever looked broken because the
-        // IOKit sandbox refused the open (the kernel now logs and allows it).  Try it first, and keep our
-        // own client as the fallback for a family that refuses to build one.
-        // One client only.  The family's user client attaches and works, but its teardown wedges this
-        // kernel, and a second process (MobileGestaltHelper opens every IOMobileFramebuffer it can find)
-        // closing its own connection is what used to trigger it.  Refuse anyone but the first task.
-        static task_t ownerTask=nullptr;
-        if(ownerTask && ownerTask!=task) {
-            IOLog("ios16: drv: refusing a second client\n");
-            return kIOReturnExclusiveAccess;
-        }
-        ownerTask=task;
-        {
-            IOUserClient *family=nullptr;
-            IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,&family);
-            IOLog("ios16: drv: family newUserClient -> %#x client=%p\n",(unsigned)status,(void *)family);
-            if(status==kIOReturnSuccess && family) {
-                *client=family;
-                native_legacy_client_observed(status,family);
-                return status;
-            }
-            if(family){family->release();}
-        }
+        // Our own client: the family's IOMobileFramebufferUserClient is the one every client class policy
+        // expects, but its teardown wedges this kernel, and it answers Unsupported for most selectors
+        // because its internal surface/mode state was never built (we start the display ourselves).
+        // This one stays alive and reports exactly what the render server asks for.
         NativeLegacyClient *handler=new NativeLegacyClient;
         if(!handler)return kIOReturnNoMemory;
         IOUserClient *base=reinterpret_cast<IOUserClient *>(handler);
