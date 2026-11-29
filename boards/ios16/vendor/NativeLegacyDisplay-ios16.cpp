@@ -338,7 +338,7 @@ public:
         applyStateRequest(&request,false);
     }
     bool start(IOService *provider) override {
-        IOLog("ios16: drv: start provider=%#llx primary=%d mapping=%d\n",(unsigned long long)(uintptr_t)provider,(int)primary,(int)bootMapping);
+        IOLog("ios16: drv: start provider=%p primary=%d mapping=%d\n",(void *)provider,(int)primary,(int)bootMapping);
         if(!startDisplay(provider)){IOLog("ios16: drv: startDisplay failed\n");return false;}
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
