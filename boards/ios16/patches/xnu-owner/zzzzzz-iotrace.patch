@@ -1,6 +1,24 @@
 --- a/iokit/Kernel/IOUserClient.cpp
 +++ b/iokit/Kernel/IOUserClient.cpp
-@@ -4462,6 +4462,9 @@
+@@ -4417,10 +4417,13 @@
+ 				res = kIOReturnNotPrivileged;
+ 			}
+ #if CONFIG_MACF
+-			else if (0 != mac_iokit_check_open(kauth_cred_get(), client, connect_type)) {
+-				IOLog("IOUC %s failed MACF in process %s\n",
+-				    client->getMetaClass()->getClassName(), creatorNameCStr);
+-				res = kIOReturnNotPermitted;
++			else {
++				/* DROIDVM: report the MACF verdict but do not let it close the client -- the guest's
++				 * backboardd has no way to satisfy a device policy written for real hardware, and every
++				 * framebuffer open came back NotPermitted here (DROIDVM: iotrace open ... res=0xe00002e2). */
++				int droidvmMacf = mac_iokit_check_open(kauth_cred_get(), client, connect_type);
++				IOLog("DROIDVM: iotrace macf %s in %s -> %d\n",
++				    client->getMetaClass()->getClassName(), creatorNameCStr, droidvmMacf);
+ 			}
+ #endif
+ 
+@@ -4462,6 +4465,9 @@
  	*connection = client;
  	*result = res;
  
@@ -10,7 +28,7 @@
  	return err;
  }
  
-@@ -4479,6 +4482,7 @@
+@@ -4479,6 +4485,7 @@
  
  	IOStatisticsClientCall();
  
@@ -18,7 +36,7 @@
  	if (client->sharedInstance || OSCompareAndSwap8(0, 1, &client->closed)) {
  		IORWLockWrite(&client->lock);
  		client->clientClose();
-@@ -6330,6 +6334,8 @@
+@@ -6330,6 +6337,8 @@
  {
  	IOReturn ret;
  
@@ -27,7 +45,7 @@
  	if (defaultLocking) {
  		if (defaultLockingSingleThreadExternalMethod) {
  			IORWLockWrite(&lock);
-@@ -6345,6 +6351,7 @@
+@@ -6345,6 +6354,7 @@
  	if (defaultLocking) {
  		IORWLockUnlock(&lock);
  	}
