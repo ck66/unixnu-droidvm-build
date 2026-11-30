@@ -1,0 +1,23 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -217,6 +217,20 @@
+ 	    task_port = IPC_PORT_NULL,
+ 	    task_token_port = IPC_PORT_NULL;
+ 
++
++	/* DroidVM: every process death in this guest arrives as an exception handled by the crash
++	 * reporter, and the exit-reason blob for that path carries no text at all -- the only way to
++	 * learn why SpringBoard dies is the exception itself.  Rate limited: this is a boot trace. */
++	{
++		static int droidvm_exc_said = 0;
++		if (droidvm_exc_said < 120) {
++			droidvm_exc_said++;
++			printf("DROIDVM-EXC type=%d n=%u c0=%#llx c1=%#llx\n", (int)exception,
++			    (unsigned)codeCnt,
++			    codeCnt > 0 ? (unsigned long long)code[0] : 0ULL,
++			    codeCnt > 1 ? (unsigned long long)code[1] : 0ULL);
++		}
++	}
+ 	/*
+ 	 *  Save work if we are terminating.
+ 	 *  Just go back to our AST handler.
