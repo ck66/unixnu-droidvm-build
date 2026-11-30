@@ -1,26 +1,30 @@
 --- a/bsd/vfs/vfs_lookup.c
 +++ b/bsd/vfs/vfs_lookup.c
-@@ -269,6 +269,25 @@
+@@ -269,6 +269,29 @@
  	assert(bytes_copied <= MAXPATHLEN);
  	ndp->ni_pathlen = (u_int)bytes_copied;
  	bytes_copied = 0;
 +	/*
-+	 * DroidVM: libobjc loads its IMP trampolines with an absolute dlopen of
-+	 * /usr/lib/libobjc-trampolines.dylib.  That dylib ships inside the cryptex, which this
-+	 * board mounts at /private/preboot, where the sandbox refuses reads; the cryptex root is
-+	 * also mirrored at /System/Cryptexes/OS (a path every profile allows).  dyld does not use
-+	 * the plain absolute name though -- DYLD_ROOT_PATH makes it look under /private/preboot --
-+	 * so both spellings are redirected to the mirror and every other path is left alone.
-+	 * Without it libobjc aborts the process the first time a class needs a trampoline, which
-+	 * is what killed powerd, chronod, CommCenter, triald and the rest with OS_REASON_OBJC.
++	 * DroidVM: /usr/lib/libobjc-trampolines.dylib ships only inside the cryptex, which the
++	 * sandbox refuses to read, so libobjc's absolute dlopen of it aborts the process
++	 * (OS_REASON_OBJC).  The cryptex root is mirrored at /System/Cryptexes/OS by a bindfs
++	 * mount, so every spelling of that one file name is pointed at the mirror and nothing
++	 * else is touched.  The match is on the tail of the name, so dyld's DYLD_ROOT_PATH
++	 * spelling (/private/preboot/usr/lib/...) is caught too; the print says whether this
++	 * hook is even reached for the loader's open, which decides the next step.
 +	 */
-+	if (!strcmp(cnp->cn_pnbuf, "/usr/lib/libobjc-trampolines.dylib") ||
-+	    !strcmp(cnp->cn_pnbuf, "/private/preboot/usr/lib/libobjc-trampolines.dylib")) {
-+		static const char tramp_path[] = "/System/Cryptexes/OS/usr/lib/libobjc-trampolines.dylib";
-+		size_t tramp_len = sizeof(tramp_path);
-+		if (tramp_len <= cnp->cn_pnlen) {
-+			memcpy(cnp->cn_pnbuf, tramp_path, tramp_len);
-+			ndp->ni_pathlen = (u_int)(tramp_len - 1);
++	{
++		static const char tramp_suffix[] = "libobjc-trampolines.dylib";
++		size_t path_len = strlen(cnp->cn_pnbuf);
++		size_t suffix_len = sizeof(tramp_suffix) - 1;
++		if (path_len >= suffix_len &&
++		    !strcmp(cnp->cn_pnbuf + path_len - suffix_len, tramp_suffix)) {
++			static const char tramp_path[] = "/System/Cryptexes/OS/usr/lib/libobjc-trampolines.dylib";
++			printf("DROIDVM-NAMEI tramp %s\n", cnp->cn_pnbuf);
++			if (sizeof(tramp_path) <= cnp->cn_pnlen) {
++				memcpy(cnp->cn_pnbuf, tramp_path, sizeof(tramp_path));
++				ndp->ni_pathlen = (u_int)(sizeof(tramp_path) - 1);
++			}
 +		}
 +	}
  
