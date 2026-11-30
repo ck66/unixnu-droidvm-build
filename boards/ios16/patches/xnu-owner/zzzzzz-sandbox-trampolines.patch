@@ -1,6 +1,6 @@
 --- a/security/mac_vfs.c
 +++ b/security/mac_vfs.c
-@@ -1619,6 +1619,28 @@
+@@ -1619,6 +1619,35 @@
  	return error;
  }
  
@@ -23,24 +23,36 @@
 +		hit = !strcmp(name, "libobjc-trampolines.dylib");
 +		vnode_putname(name);
 +	}
++	if (hit) {
++		static int said = 0;
++		if (said < 6) {
++			said++;
++			printf("DROIDVM-MACF vnode allow\n");
++		}
++	}
 +	return hit;
 +}
 +
  int
  mac_vnode_check_lookup(vfs_context_t ctx, struct vnode *dvp,
      struct componentname *cnp)
-@@ -1626,6 +1648,10 @@
+@@ -1626,6 +1655,15 @@
  	kauth_cred_t cred;
  	int error;
  
 +	if (cnp != NULL && cnp->cn_namelen == 25 &&
 +	    !strncmp(cnp->cn_nameptr, "libobjc-trampolines.dylib", 25)) {
++		static int said = 0;
++		if (said < 6) {
++			said++;
++			printf("DROIDVM-MACF lookup allow\n");
++		}
 +		return 0;
 +	}
  #if SECURITY_MAC_CHECK_ENFORCE
  	/* 21167099 - only check if we allow write */
  	if (!mac_vnode_enforce) {
-@@ -1648,6 +1674,9 @@
+@@ -1648,6 +1686,9 @@
  	kauth_cred_t cred;
  	int error;
  
@@ -52,7 +64,7 @@
  	if (!mac_vnode_enforce) {
 --- a/security/mac_file.c
 +++ b/security/mac_file.c
-@@ -170,6 +170,28 @@
+@@ -170,6 +170,35 @@
   * (defined in <mach/vm_prot.h>). mac_policy.h does not include any header
   * files, so cannot use the typedef itself.
   */
@@ -75,13 +87,20 @@
 +		hit = !strcmp(name, "libobjc-trampolines.dylib");
 +		vnode_putname(name);
 +	}
++	if (hit) {
++		static int said = 0;
++		if (said < 6) {
++			said++;
++			printf("DROIDVM-MACF vnode allow\n");
++		}
++	}
 +	return hit;
 +}
 +
  int
  mac_file_check_mmap(struct ucred *cred, struct fileglob *fg, int prot,
      int flags, uint64_t offset, int *maxprot)
-@@ -177,6 +199,9 @@
+@@ -177,6 +206,9 @@
  	int error;
  	int maxp;
  
