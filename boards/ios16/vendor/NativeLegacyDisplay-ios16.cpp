@@ -222,14 +222,18 @@ public:
         *memory=descriptor;
         return kIOReturnSuccess;
     }
-    // Every selector goes through the family's own user client first: it is the code the render server was
-    // written against, so its selector table, its argument layouts and its swap queue are right by
-    // construction, and it runs against this display (its provider), whose overrides do the scanout.
-    // Only when it has nothing to say does this backend answer on its own.
+    // Only the swap selectors go to the translator.  Forwarding *everything* (k145/k146) worked but the
+    // guest froze about four seconds into boot, right after backboardd's pass: the family's handlers for the
+    // configuration selectors take its internal locks and this display is not theirs.  Everything the
+    // caller needs before a swap this backend can answer itself -- the one number that was missing (the
+    // display size) is ours to give -- so the translator is built only when a swap actually arrives, and
+    // a boot that never swaps never touches the family's user client at all.
     IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
                             OSObject *target,void *ref) override {
         IOReturn familyStatus=kIOReturnNoDevice;
-        const IOReturn forwarded=familyMethod(selector,args,&familyStatus);
+        IOReturn forwarded=kIOReturnUnsupported;
+        const bool swapSelector=selector==3 || selector==4 || selector==5 || selector==6;
+        if(swapSelector)forwarded=familyMethod(selector,args,&familyStatus);
         IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u family=%#x\n",(unsigned)selector,
               args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
               args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0,
@@ -245,19 +249,16 @@ public:
                       n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
             }
         }
+        if(swapSelector)return forwarded;
         switch(selector) {
         case 8:     // getDisplaySize: this backend's own geometry, always.
             if(args && args->scalarOutput && args->scalarOutputCount>=2) {
                 args->scalarOutput[0]=gDisplayWidth;args->scalarOutput[1]=gDisplayHeight;
             }
-            IOLog("ios16: cli: size -> %ux%u\n",(unsigned)gDisplayWidth,(unsigned)gDisplayHeight);
             return kIOReturnSuccess;
-        case 9: {   // setVSyncNotifications: the translator queued the client, the tick has to be armed.
+        case 9: {   // setVSyncNotifications: recorded here, the tick is armed if one is running.
             void *display=getProvider();
-            if(gVsyncWanted && gVsyncWanted(display))
-                IOLog("ios16: cli: vsync client registered\n");
-            else
-                IOLog("ios16: cli: vsync client NOT registered (family=%#x)\n",(unsigned)familyStatus);
+            IOLog("ios16: cli: vsync notify (wanted=%d)\n",gVsyncWanted?gVsyncWanted(display):-1);
             if(gArmVsync)gArmVsync(display);
             return kIOReturnSuccess;
         }
@@ -266,12 +267,6 @@ public:
             return kIOReturnSuccess;
         case 7:     // getId
             if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
-            return kIOReturnSuccess;
-        case 6: case 4: case 5: case 3:
-            // swap begin/end/wait and the default surface: the translator owns the request pool, and the
-            // display owns the scanout, so its answer is the only truthful one.
-            return forwarded;
-        case 12: case 15: case 19: case 22: case 33: case 50: case 84: case 74: case 79: case 29: case 28: case 57:
             return kIOReturnSuccess;
         }
         return kIOReturnSuccess;
