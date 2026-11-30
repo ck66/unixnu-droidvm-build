@@ -1,54 +1,47 @@
 --- a/security/mac_vfs.c
 +++ b/security/mac_vfs.c
-@@ -196,7 +196,10 @@
- 	return mac_label_verify(&vp->v_label);
- }
+@@ -951,6 +951,9 @@
+ 	int error;
+ 	int mask;
  
--static void
-+stat	if (native_owner_trampolines_vnode(vp)) {
++	if (native_owner_trampolines_vnode(vp)) {
 +		return 0;
 +	}
-+ic void
- mac_vnode_label_cleanup(struct label *label)
- {
- 	VFS_KERNEL_DEBUG_START1(5, label);
-@@ -944,7 +947,10 @@
- }
- 
- int
--mac_vnode_check_access(vfs_context_t ctx, struct vnode *vp,
-+mac_vnode_check_access	if (native_owner_trampolines_vnode(vp)) {
-+		return 0;
-+	}
-+(vfs_context_t ctx, struct vnode *vp,
-     int acc_mode)
- {
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
+@@ -1186,6 +1189,9 @@
  	kauth_cred_t cred;
-@@ -1180,7 +1186,10 @@
- #endif
+ 	int error;
  
- int
--mac_vnode_check_getattr(vfs_context_t ctx, struct ucred *file_cred,
-+mac_vnode_check_getattr	if (native_owner_trampolines_vnode(vp)) {
++	if (native_owner_trampolines_vnode(vp)) {
 +		return 0;
 +	}
-+(vfs_context_t ctx, struct ucred *file_cred,
-     struct vnode *vp, struct vnode_attr *va)
- {
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
+@@ -1209,6 +1215,9 @@
  	kauth_cred_t cred;
-@@ -1203,7 +1212,10 @@
- }
+ 	int error;
  
- int
--mac_vnode_check_getattrlist(vfs_context_t ctx, struct vnode *vp,
-+mac_vnode_check_getattrlist	if (native_owner_trampolines_vnode(vp)) {
++	if (native_owner_trampolines_vnode(vp)) {
 +		return 0;
 +	}
-+(vfs_context_t ctx, struct vnode *vp,
-     struct attrlist *alist, uint64_t options)
- {
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
+@@ -1603,6 +1612,10 @@
  	kauth_cred_t cred;
-@@ -1619,6 +1631,35 @@
+ 	int error;
+ 
++	if (path != NULL && pathlen >= 25 &&
++	    !strncmp(path + pathlen - 25, "libobjc-trampolines.dylib", 25)) {
++		return 0;
++	}
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
+@@ -1619,6 +1632,35 @@
  	return error;
  }
  
@@ -84,7 +77,7 @@
  int
  mac_vnode_check_lookup(vfs_context_t ctx, struct vnode *dvp,
      struct componentname *cnp)
-@@ -1626,6 +1667,15 @@
+@@ -1626,6 +1668,15 @@
  	kauth_cred_t cred;
  	int error;
  
@@ -100,7 +93,7 @@
  #if SECURITY_MAC_CHECK_ENFORCE
  	/* 21167099 - only check if we allow write */
  	if (!mac_vnode_enforce) {
-@@ -1648,6 +1698,9 @@
+@@ -1648,6 +1699,9 @@
  	kauth_cred_t cred;
  	int error;
  
@@ -110,18 +103,26 @@
  #if SECURITY_MAC_CHECK_ENFORCE
  	/* 21167099 - only check if we allow write */
  	if (!mac_vnode_enforce) {
-@@ -1712,7 +1765,10 @@
- }
- 
- int
--mac_vnode_check_readlink(vfs_context_t ctx, struct vnode *vp)
-+mac_vnode_check_readlink	if (native_owner_trampolines_vnode(vp)) {
-+		return 0;
-+	}
-+(vfs_context_t ctx, struct vnode *vp)
- {
+@@ -1717,6 +1771,9 @@
  	kauth_cred_t cred;
  	int error;
+ 
++	if (native_owner_trampolines_vnode(vp)) {
++		return 0;
++	}
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
+@@ -2033,6 +2090,9 @@
+ 	kauth_cred_t cred;
+ 	int error;
+ 
++	if (native_owner_trampolines_vnode(vp)) {
++		return 0;
++	}
+ #if SECURITY_MAC_CHECK_ENFORCE
+ 	/* 21167099 - only check if we allow write */
+ 	if (!mac_vnode_enforce) {
 --- a/security/mac_file.c
 +++ b/security/mac_file.c
 @@ -170,6 +170,35 @@
