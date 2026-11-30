@@ -1,0 +1,1 @@
+k152 sandbox allowlist for trampolines
