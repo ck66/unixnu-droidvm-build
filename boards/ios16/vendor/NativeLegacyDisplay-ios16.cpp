@@ -151,6 +151,8 @@ static uint64_t gScanoutPa=0,gScanoutBytes=0;   // the loader's GOP buffer, for 
 static uint32_t gDisplayWidth=0,gDisplayHeight=0;
 static void (*gArmVsync)(void *)=nullptr;
 static bool (*gVsyncWanted)(void *)=nullptr;
+static void (*gAnnouncePower)(void *)=nullptr;
+static uint32_t gSelectorCalls[64];
 // A hidden instance of the family's own user client, used as a *translator*: its externalMethod knows the
 // selector table and the argument layouts (it is the code the render server was written against), and it
 // acts on our provider, so its answers come from this display.  It is created through the family's own
@@ -234,21 +236,31 @@ public:
         IOReturn forwarded=kIOReturnUnsupported;
         const bool swapSelector=selector==3 || selector==4 || selector==5 || selector==6;
         if(swapSelector)forwarded=familyMethod(selector,args,&familyStatus);
-        IOLog("ios16: cli: method %u scalars=%u/%u struct=%u/%u family=%#x\n",(unsigned)selector,
-              args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
-              args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0,
-              (unsigned)familyStatus);
-        if(args) {
-            // What the caller actually asked: the scalar words, then the head of any structure input.
-            for(uint32_t i=0;i<args->scalarInputCount && i<6;i++)
-                IOLog("ios16: cli:   in[%u]=%#llx\n",(unsigned)i,(unsigned long long)args->scalarInput[i]);
-            if(args->structureInput && args->structureInputSize>=4) {
-                const uint32_t *w=(const uint32_t *)args->structureInput;
-                uint32_t n=args->structureInputSize/4;if(n>8)n=8;
-                IOLog("ios16: cli:   struct=%#x %#x %#x %#x %#x %#x %#x %#x\n",n>0?w[0]:0,n>1?w[1]:0,
-                      n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
+        // The render server polls the wait selector at the panel rate, so logging every call would push the
+        // whole boot out of the kernel's message ring: log the first few of each, then one in five hundred.
+        const uint32_t nth=selector<64?(++gSelectorCalls[selector]):0;
+        if(nth<=4 || (nth%500)==0) {
+            IOLog("ios16: cli: method %u #%u scalars=%u/%u struct=%u/%u family=%#x\n",(unsigned)selector,nth,
+                  args?(unsigned)args->scalarInputCount:0,args?(unsigned)args->scalarOutputCount:0,
+                  args?(unsigned)args->structureInputSize:0,args?(unsigned)args->structureOutputSize:0,
+                  (unsigned)familyStatus);
+            if(args) {
+                // What the caller actually asked: the scalar words, then the head of any structure input.
+                for(uint32_t i=0;i<args->scalarInputCount && i<6;i++)
+                    IOLog("ios16: cli:   in[%u]=%#llx\n",(unsigned)i,(unsigned long long)args->scalarInput[i]);
+                if(args->structureInput && args->structureInputSize>=4) {
+                    const uint32_t *w=(const uint32_t *)args->structureInput;
+                    uint32_t n=args->structureInputSize/4;if(n>8)n=8;
+                    IOLog("ios16: cli:   struct=%#x %#x %#x %#x %#x %#x %#x %#x\n",n>0?w[0]:0,n>1?w[1]:0,
+                          n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
+                }
             }
         }
+        // A wait for a swap this display is not tracking answers Busy forever (there never is a request in
+        // the family client's queue, because the frames are submitted to the display and copied by its
+        // kickSwapQueue).  The render server treats Busy as "the display is not there yet" and never presents,
+        // so a wait the backend does not know about is reported as completed: the copy is synchronous.
+        if(selector==6 && forwarded==kIOReturnBusy)return kIOReturnSuccess;
         if(swapSelector)return forwarded;
         switch(selector) {
         case 8:     // getDisplaySize: this backend's own geometry, always.
@@ -260,6 +272,12 @@ public:
             void *display=getProvider();
             IOLog("ios16: cli: vsync notify (wanted=%d)\n",gVsyncWanted?gVsyncWanted(display):-1);
             if(gArmVsync)gArmVsync(display);
+            return kIOReturnSuccess;
+        }
+        case 12: {  // requestPowerChange: the state has to be announced, or nothing ever presents.
+            void *display=getProvider();
+            IOLog("ios16: cli: power change %#llx\n",(unsigned long long)(args && args->scalarInputCount ? args->scalarInput[0] : 0));
+            if(gAnnouncePower)gAnnouncePower(display);
             return kIOReturnSuccess;
         }
         case 18:    // isMainDisplay
@@ -452,6 +470,9 @@ public:
     // to be armed separately, and this is the gate-safe way to ask.
     static void armVsyncThunk(void *display) {static_cast<NativeLegacyDisplay *>(display)->armVsync();}
     static bool vsyncWantedThunk(void *display) {return static_cast<NativeLegacyDisplay *>(display)->vsyncWanted();}
+    // requestPowerChange was answered with a bare success before; the state has to be announced by the
+    // display, or the render server keeps waiting for a panel that never reports itself as lit.
+    static void announcePowerThunk(void *display) {static_cast<NativeLegacyDisplay *>(display)->announcePoweredByFirmware();}
     // Called by the GPU client's completion (any thread): the swap is finished on the framebuffer's work loop.
     void gpuComplete(int status) {
         struct Args {NativeLegacyDisplay *display;int status;} args={this,status};
@@ -490,6 +511,7 @@ public:
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
         gArmVsync=&NativeLegacyDisplay::armVsyncThunk;gVsyncWanted=&NativeLegacyDisplay::vsyncWantedThunk;
+        gAnnouncePower=&NativeLegacyDisplay::announcePowerThunk;
         startVsync();startDirect();
         // IOService::start() itself publishes nothing (it is an empty "return true" in this kernel): a service only becomes
         // visible to IOServiceGetMatchingServices -- which is how every graphics client finds the display -- once
