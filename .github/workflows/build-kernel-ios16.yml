@@ -37,7 +37,7 @@ defaults:
     shell: bash
 jobs:
   kernel:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
