@@ -917,20 +917,28 @@ out:
         auto bytes=reinterpret_cast<const unsigned char *>(request);
         auto word=[&](unsigned offset){uint32_t value=0;memcpy(&value,bytes+offset,4);return value;};
         OSObject *surface=nullptr;unsigned reason=1;bool accepted=false;
+        uint32_t width=0,height=0,layers=0;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-validate",&enabled,sizeof(enabled));
         if(enabled==1 && logicalPM && primary && bootMapping && request) {
             reason=2;OSObject *surfaces[4]={};memcpy(surfaces,bytes+kRequestSurfaces,sizeof(surfaces));surface=surfaces[0];
-            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+            getDisplayDimensions(&width,&height);
+            // iOS 16 keeps the updated-layer bitmap in one word (+0x318): bits 0..3 name the
+            // layers, bit31 is the "geometry attached" flag the original verifier tests
+            // separately. This backend presents exactly one layer, so require one layer bit.
+            layers=word(kRequestMasks)&0x7FFFFFFFu;
             if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
-               native_legacy_single_layer_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
+               native_legacy_single_layer_state(layers,0,0)) {
                 reason=3;bool rectangles=true;
                 const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
                 for(unsigned offset: rectOffsets) {
                     uint32_t rect[4]={};memcpy(rect,bytes+offset,sizeof(rect));
                     rectangles=rectangles && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
                 }
-                bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;
-                if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
+                // The original verifier compares only +0x320, and only when the mask's top bit asks
+                // for it, against a field this instance never fills. The full-display rectangles and
+                // the surface's own size carry that contract here instead.
+                bool options=word(kRequestOptions)==0;
+                if(width && height && rectangles && options) {
                     reason=4;
                     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
                     // A surface larger than the display (rows or lines padded to the GPU's alignment) is accepted: only the visible rectangle,
@@ -952,12 +960,19 @@ out:
         if(!accepted && reason==2 && !surface && enabled==1) {
             // No surface in any slot and every updated layer disabled over black: present a blank screen.
             OSObject *none[4]={};memcpy(none,bytes+kRequestSurfaces,sizeof(none));
-            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
-            bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;
-            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && options &&
-               word(kRequestDims)==width && word(kRequestDims+4)==height && native_legacy_blank_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
+            bool options=word(kRequestOptions)==0;
+            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && options && !layers) {
                 reason=5;accepted=true;
             }
+        }
+        // One-time evidence for the first swaps of a boot: which fields the compositor actually
+        // filled, so a rejection names the exact contract that did not hold.
+        static unsigned logged;
+        if(!accepted && logged<6) {
+            ++logged;
+            IOLog("ios16: val: reason=%u mask=%#x opt=%#x dim320=%u opt324=%u s0=%p w=%u h=%u\n",
+                  reason,word(kRequestMasks),word(kRequestOptions),word(kRequestDims),word(0x324),
+                  (void *)surface,width,height);
         }
         if(accepted)addValidated(request);else removeValidated(request);
         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;

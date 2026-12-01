@@ -65,7 +65,10 @@ struct OriginalLegacyStateRequest {uint32_t skipRequested,requested,skipPowered,
 // Original field offsets: vsync client queue in the display; rectangles, layer masks (updated, disabled, background),
 // options, dimensions and surfaces in a swap request.
 static constexpr unsigned kLegacyVsyncClients=5592;
-static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=792,kRequestOptions=804,kRequestDims=816,kRequestSurfaces=2624;
+// iOS 16 original slot-296 verifier (0xfffffff004c214a0) reads: masks +0x318, geometry +0x320,
+// options +0x32c, four surface pointers at +0x888, rectangles at +0x11 and +0x51.  The iOS 17
+// offsets this table came from put the surfaces at +0xa40, which iOS 16 never fills.
+static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=792,kRequestOptions=812,kRequestDims=800,kRequestSurfaces=2184;
 // Backend leaves: pure original slots the owned backend implements only as guards. Slot 345 is not one here: the backend
 // implements cancelSwapsAfterTimeout (NATIVE_LEGACY_CANCEL_SWAPS) instead of panicking when a swap misses 5 s.
 #define NATIVE_LEGACY_LEAVES(LEAF) LEAF(211) LEAF(242) LEAF(243) LEAF(292) LEAF(293) LEAF(322)
