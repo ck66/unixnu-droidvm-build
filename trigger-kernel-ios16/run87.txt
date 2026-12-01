@@ -1,1 +1,1 @@
-k184 publish display mode
+k185 initialize legacy swap mutex and log swap outputs
