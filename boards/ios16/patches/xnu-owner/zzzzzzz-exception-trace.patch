@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,234 @@
+@@ -216,6 +216,238 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -174,8 +174,12 @@
 +						 * strings they actually reference. */
 +						{
 +							unsigned pk;
-+							uint64_t slots[3] = { 0x57162340ULL, 0x57162350ULL, 0x57162360ULL };
-+							for (pk = 0; pk < 3; pk++) {
++							uint64_t slots[] = {
++							    0x57162310ULL, 0x57162340ULL, 0x57162350ULL, 0x57162360ULL,
++							    0x571623b0ULL, 0x571623d0ULL, 0x571623f0ULL, 0x57162410ULL,
++							    0x571618f0ULL
++							};
++							for (pk = 0; pk < sizeof(slots) / sizeof(slots[0]); pk++) {
 +								uint64_t q = 0;
 +								char cstr[192];
 +								vm_size_t clen = 0;
