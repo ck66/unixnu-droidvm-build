@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,192 @@
+@@ -216,6 +216,191 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -133,27 +133,7 @@
 +						printf("DROIDVM-DYLDERR pid=%d %s\n", dpid, dyerr);
 +					}
 +				}
-+				/* The FrontBoardServices assertion points its log call at a format string in
-+				 * the shared cache.  Read it out of the faulting task: the raw bytes and the
-+				 * copyin return code tell us whether the page is mapped at all (a zero byte
-+				 * pattern plus rc=0 means "mapped but empty"; a non-zero rc means "not mapped").
-+				 */
-+				if (exception == EXC_BREAKPOINT && aii.sharedCacheBaseAddress != 0) {
-+					uint64_t win = aii.sharedCacheBaseAddress + 0x571622d0ULL;
-+					unsigned ck;
-+					for (ck = 0; ck < 6; ck++) {
-+						unsigned char raw[8] = { 0 };
-+						char cstr[96];
-+						vm_size_t clen = 0;
-+						uint64_t addr = win + (uint64_t)ck * 0x40;
-+						int rc = copyin((user_addr_t)addr, raw, sizeof(raw));
-+						int rcs = copyinstr((user_addr_t)addr, cstr, sizeof(cstr), &clen);
-+						printf("DROIDVM-CSTR %#llx rc=%d bytes=%02x%02x%02x%02x%02x%02x%02x%02x"
-+						    " rcs=%d len=%u %s\n", 0x571622d0ULL + (uint64_t)ck * 0x40, rc,
-+						    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-+						    rcs, (unsigned)clen, rcs == 0 ? cstr : "-");
-+					}
-+					if (droidvm_reg_said < 3) {
++				if (droidvm_reg_said < 3) {
 +						extern kern_return_t thread_get_state(thread_t, int, thread_state_t,
 +						    mach_msg_type_number_t *);
 +						/* ARM_THREAD_STATE64 as a flat word array: x0-x28, fp, lr, sp, pc,
@@ -175,6 +155,25 @@
 +						    (unsigned long long)stbuf[31], (unsigned long long)stbuf[0],
 +						    (unsigned long long)stbuf[1], (unsigned long long)stbuf[2],
 +						    (unsigned long long)stbuf[3]);
++						/* The frame itself: the return addresses on the stack are what
++						 * identify who walked into this assertion block. */
++						{
++							uint64_t stk[24];
++							unsigned si;
++							int src = copyin((user_addr_t)stbuf[31], stk, sizeof(stk));
++
++							for (si = 0; si < 24; si++) {
++								stk[si] = (src == 0) ? stk[si] : 0;
++							}
++							printf("DROIDVM-STK rc=%d %#llx %#llx %#llx %#llx %#llx %#llx "
++							    "%#llx %#llx %#llx %#llx %#llx %#llx\n", src,
++							    (unsigned long long)stk[0], (unsigned long long)stk[1],
++							    (unsigned long long)stk[2], (unsigned long long)stk[3],
++							    (unsigned long long)stk[4], (unsigned long long)stk[5],
++							    (unsigned long long)stk[6], (unsigned long long)stk[7],
++							    (unsigned long long)stk[8], (unsigned long long)stk[9],
++							    (unsigned long long)stk[10], (unsigned long long)stk[11]);
++						}
 +					}
 +				}
 +				printf("DROIDVM-IMG pid=%d pc=%#llx ver=%u imgs=%u scanned=%u "
