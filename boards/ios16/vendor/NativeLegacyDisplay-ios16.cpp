@@ -17,6 +17,8 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSBoolean.h>
 #include <pexpert/pexpert.h>
 extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
 extern "C" IOService *native_legacy_display_allocate(void);
@@ -286,6 +288,15 @@ public:
         case 7:     // getId
             if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
             return kIOReturnSuccess;
+        case 79:    // GetBlock(block 0x40): current display mode timing/color IDs.
+            // CoreAnimation builds FBSDisplayMode from these; all zeroes make FBS abort with
+            // "FBSDisplayMode cannot be configured as requested : %@".
+            if(args && args->structureOutput && args->structureOutputSize>=8 &&
+               args->scalarInputCount>=1 && args->scalarInput[0]==0x40) {
+                uint32_t ids[2]={1,1};
+                memcpy(static_cast<uint8_t *>(args->structureOutput)+4,ids,sizeof(ids));
+            }
+            return kIOReturnSuccess;
         }
         return kIOReturnSuccess;
     }
@@ -505,11 +516,53 @@ public:
         OriginalLegacyStateRequest request={1,0,0,1,1,{}};
         applyStateRequest(&request,false);
     }
+    // CoreAnimation reads the panel's modes from the IORegistry properties TimingElements
+    // and ColorElements.  Without them FBSDisplayMode has no caMode and SpringBoard traps in
+    // FrontBoardServices with "FBSDisplayMode cannot be configured as requested : %@".
+    // Publish one real mode: the GOP panel size at its refresh rate, 8-bit RGB, ID 1.
+    void publishDisplayModes() {
+        auto num=[](uint64_t value,unsigned bits=32)->OSNumber * {return OSNumber::withNumber(value,bits);};
+        OSDictionary *color=OSDictionary::withCapacity(8);
+        OSDictionary *horizontal=OSDictionary::withCapacity(4);
+        OSDictionary *vertical=OSDictionary::withCapacity(4);
+        OSDictionary *timing=OSDictionary::withCapacity(8);
+        OSArray *colors=OSArray::withCapacity(1);
+        OSArray *timings=OSArray::withCapacity(1);
+        if(!color||!horizontal||!vertical||!timing||!colors||!timings)goto out;
+        {
+            unsigned hz=native_legacy_refresh_hz();
+            if(hz<1||hz>240)hz=60;
+            const uint64_t rate=(uint64_t)hz<<16;
+            color->setObject("ID",num(1));color->setObject("PixelEncoding",num(0));
+            color->setObject("Depth",num(8));color->setObject("Colorimetry",num(1));
+            color->setObject("EOTF",num(1));color->setObject("DynamicRange",num(0));
+            color->setObject("Score",num(1));color->setObject("IsVirtual",kOSBooleanFalse);
+            colors->setObject(color);
+            horizontal->setObject("Active",num(gDisplayWidth));horizontal->setObject("Total",num(gDisplayWidth));
+            horizontal->setObject("SyncRate",num(rate));horizontal->setObject("PreciseSyncRate",num(rate));
+            vertical->setObject("Active",num(gDisplayHeight));vertical->setObject("Total",num(gDisplayHeight));
+            vertical->setObject("SyncRate",num(rate));vertical->setObject("PreciseSyncRate",num(rate));
+            timing->setObject("ID",num(1));timing->setObject("Score",num(1));
+            timing->setObject("IsVirtual",kOSBooleanFalse);timing->setObject("IsOverscanned",kOSBooleanFalse);
+            timing->setObject("HorizontalAttributes",horizontal);
+            timing->setObject("VerticalAttributes",vertical);
+            timing->setObject("ColorModes",colors);
+            timings->setObject(timing);
+            setProperty("TimingElements",timings);
+            setProperty("ColorElements",colors);
+            IOLog("ios16: drv: published display mode %ux%u@%u caMode ids 1/1\n",
+                  (unsigned)gDisplayWidth,(unsigned)gDisplayHeight,hz);
+        }
+out:
+        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(colors);OSSafeReleaseNULL(timing);
+        OSSafeReleaseNULL(vertical);OSSafeReleaseNULL(horizontal);OSSafeReleaseNULL(color);
+    }
     bool start(IOService *provider) override {
         IOLog("ios16: drv: start provider=%p primary=%d mapping=%d\n",(void *)provider,(int)primary,(int)(bootMapping!=NULL));
         if(!startDisplay(provider)){IOLog("ios16: drv: startDisplay failed\n");return false;}
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
+        publishDisplayModes();
         gArmVsync=&NativeLegacyDisplay::armVsyncThunk;gVsyncWanted=&NativeLegacyDisplay::vsyncWantedThunk;
         gAnnouncePower=&NativeLegacyDisplay::announcePowerThunk;
         startVsync();startDirect();
