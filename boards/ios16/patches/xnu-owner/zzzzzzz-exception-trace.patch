@@ -1,23 +1,143 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -217,6 +217,20 @@
+@@ -216,6 +216,140 @@
+ 	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
- 
 +
-+	/* DroidVM: every process death in this guest arrives as an exception handled by the crash
-+	 * reporter, and the exit-reason blob for that path carries no text at all -- the only way to
-+	 * learn why SpringBoard dies is the exception itself.  Rate limited: this is a boot trace. */
++	/* DroidVM: everything that dies in this guest passes through here, and the exit-reason blob
++	 * for that path carries no text at all.  So print the dying pid beside the exception, and for
++	 * user-mode traps resolve the faulting pc against dyld's own image table.  That is the only
++	 * way to learn *which* system library traps -- and therefore why SpringBoard dies roughly two
++	 * seconds into its life.  The shared cache slide/base is printed too, so the same pc can be
++	 * resolved offline against dyld_shared_cache_arm64e if the image table lookup comes up short.
++	 */
 +	{
++		/* bsd/sys/systm.h is not in scope here; the symbol is exported by osfmk/arm64/copyio.c */
++		extern int copyin(const user_addr_t uaddr, void *kaddr, size_t len);
++
++		struct droidvm_dyld_image_info {
++			uint64_t imageLoadAddress;
++			uint64_t imageFilePath;
++			uint64_t imageFileModDate;
++		};
++		struct droidvm_dyld_all_image_infos {
++			uint32_t version;
++			uint32_t infoArrayCount;
++			uint64_t infoArray;
++			uint64_t notification;
++			uint8_t  processDetachedFromSharedRegion;
++			uint8_t  libSystemInitialized;
++			uint8_t  pad0[6];
++			uint64_t dyldImageLoadAddress;
++			uint64_t jitInfo;
++			uint64_t dyldVersion;
++			uint64_t errorMessage;
++			uint64_t terminationFlags;
++			uint64_t coreSymbolicationShmPage;
++			uint64_t systemOrderFlag;
++			uint64_t uuidArrayCount;
++			uint64_t uuidArray;
++			uint64_t dyldAllImageInfosAddress;
++			uint64_t initialImageCount;
++			uint64_t errorKind;
++			uint64_t errorClientOfDylibPath;
++			uint64_t errorTargetDylibPath;
++			uint64_t errorSymbol;
++			uint64_t sharedCacheSlide;
++			uint8_t  sharedCacheUUID[16];
++			uint64_t sharedCacheBaseAddress;
++			uint64_t timestamp;
++			uint64_t dyldPath;
++			uint32_t notifyMachPorts[8];
++			uint64_t reserved[9];
++			uint64_t compact_dyld_image_info_addr;
++			uint64_t compact_dyld_image_info_size;
++			uint32_t platform;
++			uint32_t aotInfoArrayCount;
++			uint64_t aotInfoArray;
++			uint64_t aotTimestamp;
++		};
++
 +		static int droidvm_exc_said = 0;
-+		if (droidvm_exc_said < 120) {
++		static int droidvm_img_said = 0;
++		task_t dtask = thread->task;
++		int dpid = dtask != TASK_NULL ? task_pid(dtask) : -1;
++
++		if (droidvm_exc_said < 200) {
 +			droidvm_exc_said++;
-+			printf("DROIDVM-EXC type=%d n=%u c0=%#llx c1=%#llx\n", (int)exception,
-+			    (unsigned)codeCnt,
++			printf("DROIDVM-EXC pid=%d type=%d n=%u c0=%#llx c1=%#llx\n", dpid,
++			    (int)exception, (unsigned)codeCnt,
 +			    codeCnt > 0 ? (unsigned long long)code[0] : 0ULL,
 +			    codeCnt > 1 ? (unsigned long long)code[1] : 0ULL);
 +		}
++
++		if (dtask != TASK_NULL && codeCnt > 1 && droidvm_img_said < 16 &&
++		    dtask != kernel_task && thread == current_thread() &&
++		    (exception == EXC_BREAKPOINT || exception == EXC_BAD_ACCESS ||
++		    exception == EXC_BAD_INSTRUCTION || exception == EXC_ARITHMETIC)) {
++			mach_vm_address_t aii_addr = task_get_all_image_info_addr(dtask);
++			struct droidvm_dyld_all_image_infos aii;
++
++			if (copyin((user_addr_t)aii_addr, &aii, sizeof(aii)) == 0 &&
++			    aii.infoArray != 0 && aii.infoArrayCount > 0 && aii.infoArrayCount < 8192) {
++				uint64_t pc = (uint64_t)code[1];
++				uint64_t best = 0;
++				uint32_t besti = 0;
++				uint32_t i, done = 0;
++				char path[256];
++
++				droidvm_img_said++;
++				for (i = 0; i < aii.infoArrayCount; i += 64) {
++					struct droidvm_dyld_image_info batch[64];
++					uint32_t n = aii.infoArrayCount - i;
++					uint32_t j;
++
++					if (n > 64) {
++						n = 64;
++					}
++					if (copyin((user_addr_t)(aii.infoArray +
++					    (uint64_t)i * sizeof(batch[0])), batch,
++					    (size_t)n * sizeof(batch[0])) != 0) {
++						break;
++					}
++					for (j = 0; j < n; j++) {
++						uint64_t base = batch[j].imageLoadAddress;
++						if (base != 0 && base <= pc && base >= best) {
++							best = base;
++							besti = i + j;
++						}
++					}
++					done = i + n;
++				}
++
++				path[0] = '\0';
++				if (best != 0) {
++					struct droidvm_dyld_image_info one;
++					vm_size_t len = 0;
++
++					if (copyin((user_addr_t)(aii.infoArray +
++					    (uint64_t)besti * sizeof(one)), &one, sizeof(one)) == 0 &&
++					    one.imageFilePath != 0) {
++						if (copyinstr((user_addr_t)one.imageFilePath, path,
++						    sizeof(path), &len) != 0) {
++							path[0] = '\0';
++						}
++					}
++				}
++				printf("DROIDVM-IMG pid=%d pc=%#llx ver=%u imgs=%u scanned=%u "
++				    "slide=%#llx base=%#llx off=%#llx img=%#llx inimg=%#llx path=%s\n",
++				    dpid, (unsigned long long)pc, aii.version, aii.infoArrayCount,
++				    done, (unsigned long long)aii.sharedCacheSlide,
++				    (unsigned long long)aii.sharedCacheBaseAddress,
++				    (aii.sharedCacheBaseAddress != 0) ?
++				    (unsigned long long)(pc - aii.sharedCacheBaseAddress) : 0ULL,
++				    (unsigned long long)best,
++				    (unsigned long long)(best != 0 ? pc - best : 0),
++				    path[0] != '\0' ? path : "-");
++			}
++		}
 +	}
+ 
  	/*
  	 *  Save work if we are terminating.
- 	 *  Just go back to our AST handler.
