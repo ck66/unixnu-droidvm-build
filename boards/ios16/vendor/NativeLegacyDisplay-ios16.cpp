@@ -904,6 +904,11 @@ out:
         if(count)*count=0;
         return kIOReturnUnsupported;
     }
+    bool verifySwap(const OriginalLegacySwapRequest *request) override {
+        // The iOS 16 base implementation at slot 282 always returns false, so
+        // selector 5 rejects every request before the queue can validate it.
+        return validateSwap(request);
+    }
     bool validateSwap(const OriginalLegacySwapRequest *request) override {
         // Qualified original request fields are packed; use memcpy for each
         // access. Accept only one full-frame, untransformed, nonplanar BGRA
