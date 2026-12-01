@@ -1,11 +1,22 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6817,7 +6817,7 @@
+@@ -6817,7 +6817,12 @@
  #if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
  #if defined(XNU_OWNER_CRYPTEX_FILES) && XNU_OWNER_CRYPTEX_FILES
 -	const char *fallback = "DYLD_FALLBACK_LIBRARY_PATH=/private/preboot/usr/lib";
+-	user64_addr_t environment_vector[3] = {scratch + 0x400, scratch + 0x600, USER_ADDR_NULL};
 +	const char *fallback = "DYLD_FALLBACK_LIBRARY_PATH=/System/Cryptexes/OS/usr/lib";
- 	user64_addr_t environment_vector[3] = {scratch + 0x400, scratch + 0x600, USER_ADDR_NULL};
++	/* DroidVM: the daemons here die on a SIGTRAP that comes out of dyld's own halt(), and dyld
++	 * writes the reason to stderr, which nothing in this guest can read.  Send dyld's
++	 * diagnostics to a file on the RAM-backed data volume so the text can be read straight out
++	 * of guest memory; a path the sandbox refuses only costs the message, never the load. */
++	const char *dyldprint = "DYLD_PRINT_TO_FILE=/private/var/dyld.log";
++	user64_addr_t environment_vector[4] = {scratch + 0x400, scratch + 0x600, scratch + 0x700, USER_ADDR_NULL};
  #else
  	user64_addr_t environment_vector[2] = {scratch + 0x400, USER_ADDR_NULL};
  #endif
+@@ -6879,3 +6884,4 @@
+ 	if ((error = copyout(fallback, scratch + 0x600, strlen(fallback) + 1)) != 0) goto done;
++	if ((error = copyout(dyldprint, scratch + 0x700, strlen(dyldprint) + 1)) != 0) goto done;
+ #endif
+ 	*envp = scratch + 0x500;
