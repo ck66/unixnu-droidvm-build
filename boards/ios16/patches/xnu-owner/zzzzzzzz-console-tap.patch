@@ -1,0 +1,34 @@
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -96,6 +96,23 @@
+ #include <kern/debug.h>
+ #include <kern/thread_call.h>
+ 
++/* DroidVM: capture everything written to the text console.  The daemons here print their abort
++ * messages to /dev/console, and this guest has neither a serial console nor any other way to read
++ * that output; a plain byte ring (no kprintf inside, so it cannot recurse back into the console)
++ * is copied out of guest memory by the host after a boot.
++ */
++char native_owner_console_buf[64 * 1024];
++volatile uint32_t native_owner_console_len;
++
++static void
++native_owner_console_tap(char c)
++{
++	uint32_t n = native_owner_console_len;
++
++	native_owner_console_buf[n & (sizeof(native_owner_console_buf) - 1)] = c;
++	native_owner_console_len = n + 1;
++}
++
+ #include <vm/pmap.h>
+ #include <vm/vm_kern.h>
+ #include <machine/machine_cpu.h>
+@@ -1247,6 +1264,7 @@
+ void
+ vcputc(char c)
+ {
++	native_owner_console_tap(c);
+ 	vcputc_options(c, false);
+ }
+ 
