@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,140 @@
+@@ -216,6 +216,139 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -13,9 +13,8 @@
 +	 * resolved offline against dyld_shared_cache_arm64e if the image table lookup comes up short.
 +	 */
 +	{
-+		/* bsd/sys/systm.h is not in scope here; the symbol is exported by osfmk/arm64/copyio.c */
-+		extern int copyin(const user_addr_t uaddr, void *kaddr, size_t len);
-+
++		/* NB: copyin() here is the fortified macro from the headers (it expands to
++		 * copyin_chk with __builtin_object_size), so it needs no prototype. */
 +		struct droidvm_dyld_image_info {
 +			uint64_t imageLoadAddress;
 +			uint64_t imageFilePath;
@@ -61,8 +60,8 @@
 +
 +		static int droidvm_exc_said = 0;
 +		static int droidvm_img_said = 0;
-+		task_t dtask = thread->task;
-+		int dpid = dtask != TASK_NULL ? task_pid(dtask) : -1;
++		task_t dtask = current_task();
++		int dpid = task_pid(dtask);
 +
 +		if (droidvm_exc_said < 200) {
 +			droidvm_exc_said++;
@@ -72,8 +71,8 @@
 +			    codeCnt > 1 ? (unsigned long long)code[1] : 0ULL);
 +		}
 +
-+		if (dtask != TASK_NULL && codeCnt > 1 && droidvm_img_said < 16 &&
-+		    dtask != kernel_task && thread == current_thread() &&
++		if (codeCnt > 1 && droidvm_img_said < 16 && thread == current_thread() &&
++		    dtask != kernel_task &&
 +		    (exception == EXC_BREAKPOINT || exception == EXC_BAD_ACCESS ||
 +		    exception == EXC_BAD_INSTRUCTION || exception == EXC_ARITHMETIC)) {
 +			mach_vm_address_t aii_addr = task_get_all_image_info_addr(dtask);
