@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,139 @@
+@@ -216,6 +216,163 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -121,6 +121,30 @@
 +						if (copyinstr((user_addr_t)one.imageFilePath, path,
 +						    sizeof(path), &len) != 0) {
 +							path[0] = '\0';
++						}
++					}
++				}
++				if (aii.errorMessage != 0) {
++					char dyerr[192];
++					vm_size_t dylen = 0;
++					if (copyinstr((user_addr_t)aii.errorMessage, dyerr, sizeof(dyerr), &dylen) == 0 &&
++					    dylen > 1) {
++						printf("DROIDVM-DYLDERR pid=%d %s\n", dpid, dyerr);
++					}
++				}
++				/* The FrontBoardServices assertion formats its message out of 64-byte strings in
++				 * the shared cache: nothing in the guest can print them and the subcache that
++				 * holds them cannot be read offline, so read the table out of the faulting task. */
++				if (exception == EXC_BREAKPOINT && aii.sharedCacheBaseAddress != 0) {
++					uint64_t win = aii.sharedCacheBaseAddress + 0x571622d0ULL;
++					unsigned ck;
++					for (ck = 0; ck < 8; ck++) {
++						char cstr[128];
++						vm_size_t clen = 0;
++						if (copyinstr((user_addr_t)(win + (uint64_t)ck * 0x40), cstr,
++						    sizeof(cstr), &clen) == 0 && clen > 2) {
++							printf("DROIDVM-CSTR %#llx %s\n",
++							    0x571622d0ULL + (uint64_t)ck * 0x40, cstr);
 +						}
 +					}
 +				}
