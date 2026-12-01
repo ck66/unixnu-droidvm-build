@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,215 @@
+@@ -216,6 +216,234 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -167,6 +167,25 @@
 +								    " rcs=%d len=%u %s\n", (unsigned long long)rel, rc,
 +								    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
 +								    rcs, (unsigned)clen, rcs == 0 ? cstr : "-");
++							}
++						}
++						/* Those 8-byte words are pointers, not chars: the FBS assertion's
++						 * adrp/add target is a GOT-like slot.  Follow the pointers and read the
++						 * strings they actually reference. */
++						{
++							unsigned pk;
++							uint64_t slots[3] = { 0x57162340ULL, 0x57162350ULL, 0x57162360ULL };
++							for (pk = 0; pk < 3; pk++) {
++								uint64_t q = 0;
++								char cstr[192];
++								vm_size_t clen = 0;
++								int rc = copyin((user_addr_t)(aii.sharedCacheBaseAddress +
++								    slots[pk]), &q, sizeof(q));
++								int rcs = (rc == 0 && q != 0) ?
++								    copyinstr((user_addr_t)q, cstr, sizeof(cstr), &clen) : -1;
++								printf("DROIDVM-PTR %#llx -> %#llx rc=%d/%d %s\n",
++								    (unsigned long long)slots[pk], (unsigned long long)q,
++								    rc, rcs, rcs == 0 ? cstr : "-");
 +							}
 +						}
 +						printf("DROIDVM-REG kr=%d pc=%#llx lr=%#llx sp=%#llx "
