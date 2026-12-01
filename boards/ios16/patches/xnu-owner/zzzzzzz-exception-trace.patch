@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,210 @@
+@@ -216,6 +216,215 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -175,24 +175,29 @@
 +						    (unsigned long long)stbuf[31], (unsigned long long)stbuf[0],
 +						    (unsigned long long)stbuf[1], (unsigned long long)stbuf[2],
 +						    (unsigned long long)stbuf[3]);
-+						/* The frame itself: the return addresses on the stack are what
-+						 * identify who walked into this assertion block. */
++						/* Walk the AArch64 frame-pointer chain: [fp] = prev fp, [fp+8] = LR.
++						 * The raw SP words are mostly stack data; these are real return addresses. */
 +						{
-+							uint64_t stk[24];
-+							unsigned si;
-+							int src = copyin((user_addr_t)stbuf[31], stk, sizeof(stk));
-+
-+							for (si = 0; si < 24; si++) {
-+								stk[si] = (src == 0) ? stk[si] : 0;
++							uint64_t fp = stbuf[29];
++							unsigned level;
++							for (level = 0; level < 5 && fp != 0; level++) {
++								uint64_t fr[8] = { 0 };
++								int src = copyin((user_addr_t)fp, fr, sizeof(fr));
++								if (src != 0) {
++									printf("DROIDVM-FP %u fp=%#llx rc=%d\\n", level,
++									    (unsigned long long)fp, src);
++									break;
++								}
++								printf("DROIDVM-FP %u fp=%#llx prev=%#llx lr=%#llx "
++								    "w2=%#llx w3=%#llx\\n", level,
++								    (unsigned long long)fp, (unsigned long long)fr[0],
++								    (unsigned long long)fr[1], (unsigned long long)fr[2],
++								    (unsigned long long)fr[3]);
++								if (fr[0] <= fp || (fr[0] & 7) != 0) {
++									break;
++								}
++								fp = fr[0];
 +							}
-+							printf("DROIDVM-STK rc=%d %#llx %#llx %#llx %#llx %#llx %#llx "
-+							    "%#llx %#llx %#llx %#llx %#llx %#llx\n", src,
-+							    (unsigned long long)stk[0], (unsigned long long)stk[1],
-+							    (unsigned long long)stk[2], (unsigned long long)stk[3],
-+							    (unsigned long long)stk[4], (unsigned long long)stk[5],
-+							    (unsigned long long)stk[6], (unsigned long long)stk[7],
-+							    (unsigned long long)stk[8], (unsigned long long)stk[9],
-+							    (unsigned long long)stk[10], (unsigned long long)stk[11]);
 +						}
 +					}
 +				printf("DROIDVM-IMG pid=%d pc=%#llx ver=%u imgs=%u scanned=%u "
