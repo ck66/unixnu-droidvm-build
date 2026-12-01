@@ -1,1 +1,1 @@
-k185 initialize legacy swap mutex and log swap outputs
+k186 implement slot-282 swap verification
