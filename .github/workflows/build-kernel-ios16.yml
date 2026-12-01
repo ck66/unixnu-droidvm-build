@@ -272,6 +272,18 @@ jobs:
                   print('8796 fixups injected:', script)
               script.write_text(text)
               print('tolerant patch loop:', script)
+          # Xcode 16.4 on macos-15 does not know this newer suppression; older Clang
+          # also does not emit the warning it controls, so dropping it is sufficient.
+          for script in (Path('scripts/build-arm-driver.py'),
+                         Path('out/ios16/tree/scripts/build-arm-driver.py'),
+                         Path('../UniXNU-droidvm/scripts/build-arm-driver.py')):
+              if not script.exists():
+                  continue
+              text = script.read_text()
+              flag = "'-Wno-unnecessary-virtual-specifier',"
+              if flag in text:
+                  script.write_text(text.replace(flag, ''))
+                  print('macos-15 warning compatibility:', script)
           PYEOF
           # xnu 8796's build looks for availability.pl inside the SDK (10063 reads it from
           # XNU_AVAILABILITY_PL instead), and UniXNU's own local-availability.patch is what

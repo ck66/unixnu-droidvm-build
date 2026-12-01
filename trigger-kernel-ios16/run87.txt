@@ -1,1 +1,1 @@
-k186r2 slot-282 verification on macos-15 runner
+k186r3 macos-15 warning-option compatibility
