@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,190 @@
+@@ -216,6 +216,210 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -149,6 +149,26 @@
 +						kr = thread_get_state(thread, ARM_THREAD_STATE64,
 +						    (thread_state_t)stbuf, &cnt);
 +						droidvm_reg_said++;
++						/* The assertion's format string is at sharedCacheBase + 0x57162350
++						 * (the adrp/add target 0x1d7162350 minus the 0x180000000 cache base).
++						 * The earlier probe used 0x571622d0 -- 0x80 too low -- and landed in a
++						 * pointer table.  Print raw bytes and a few neighbours this time. */
++						{
++							unsigned ck;
++							for (ck = 0; ck < 5; ck++) {
++								uint64_t rel = 0x57162340ULL + (uint64_t)ck * 8;
++								unsigned char raw[8] = { 0 };
++								char cstr[128];
++								vm_size_t clen = 0;
++								uint64_t addr = aii.sharedCacheBaseAddress + rel;
++								int rc = copyin((user_addr_t)addr, raw, sizeof(raw));
++								int rcs = copyinstr((user_addr_t)addr, cstr, sizeof(cstr), &clen);
++								printf("DROIDVM-CSTR %#llx rc=%d bytes=%02x%02x%02x%02x%02x%02x%02x%02x"
++								    " rcs=%d len=%u %s\n", (unsigned long long)rel, rc,
++								    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
++								    rcs, (unsigned)clen, rcs == 0 ? cstr : "-");
++							}
++						}
 +						printf("DROIDVM-REG kr=%d pc=%#llx lr=%#llx sp=%#llx "
 +						    "x0=%#llx x1=%#llx x2=%#llx x3=%#llx\n", (int)kr,
 +						    (unsigned long long)stbuf[32], (unsigned long long)stbuf[30],
