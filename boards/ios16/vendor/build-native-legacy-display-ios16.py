@@ -540,9 +540,25 @@ int native_ufs_dpu_map() __attribute__((weak));
 int native_ufs_dpu_map() { return 0; }
 void ios16_hid_input_static_init() __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 void ios16_hid_input_static_init() {}
-// KeyStoreProbe calls the source event service's static initializer the same way.
-void ios16_keyevents_static_init() __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
-void ios16_keyevents_static_init() {}
+// The key-store probe and the owned event service are linked in from here on (key-store.go), so
+// the static initializer of NativeKeyStoreEvents.cpp and native_keyevents_allocate are the real
+// ones and must not be stubbed.  What the probe still needs from this board:
+//  - the identity the owned keystore derives its (unprotected) key-wrapping key from, and
+//  - the boot-progress row array its diagnostics page writes into (the boot-progress layer itself
+//    is not built on this board, nothing reads the rows, they only have to exist).
+char boot_progress_ext[8][48] __attribute__((weak));
+static const unsigned char droidvm_aks_identity[32] = {
+    0x44, 0x72, 0x6f, 0x69, 0x64, 0x56, 0x4d, 0x2d,
+    0x6b, 0x65, 0x79, 0x62, 0x61, 0x67, 0x2d, 0x76,
+    0x31, 0x2d, 0x67, 0x75, 0x65, 0x73, 0x74, 0x2d,
+    0x69, 0x64, 0x65, 0x6e, 0x74, 0x00, 0x00, 0x01,
+};
+unsigned long native_aks_device_id(unsigned char *out, unsigned long capacity) __attribute__((weak));
+unsigned long native_aks_device_id(unsigned char *out, unsigned long capacity) {
+    unsigned long n = capacity < sizeof(droidvm_aks_identity) ? capacity : sizeof(droidvm_aks_identity);
+    for (unsigned long i = 0; i < n; ++i) out[i] = droidvm_aks_identity[i];
+    return n;
+}
 // The reference addresses for these three are zero pages in this image (see the bindings comment),
 // so the archive's calls land here instead.  A destructor that does nothing leaks the display
 // object once, at boot; the vsync sender and the refresh publisher going quiet means the render
@@ -704,6 +720,11 @@ except Exception as _e:
 # the kit and is not needed to publish a framebuffer; the probe's calls into them are answered
 # by the weak stand-ins below.
 _ar_inputs=[late,OUT/'original-bindings.o',OUT/'LegacyDisplayProbe.o',_stub16_obj]
+# key-store.go: the owned AppleKeyStore (ephemeral offline fixture) and the probe that publishes it.
+# LegacyDisplayProbe calls native_keystore_probe(); without these two objects that call lands on the
+# no-op stand-in and no AppleKeyStore service ever exists, which is what made every iOS 16 daemon
+# (and keybagd) trap in MobileKeyBag's MKBEventsRegister REQUIRE stubs.
+_ar_inputs+=[x for x in (keystore_obj,keyevents_late) if Path(x).exists()]
 _ar_missing=[Path(x).name for x in _ar_inputs if not Path(x).exists()]
 if _ar_missing: print('ios16: %d archive inputs absent, skipping: %s' % (len(_ar_missing),_ar_missing))
 run(['xcrun','ar','rcs',archive]+[str(x) for x in _ar_inputs if Path(x).exists()])
