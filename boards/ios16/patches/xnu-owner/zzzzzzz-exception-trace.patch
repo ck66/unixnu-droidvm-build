@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,184 @@
+@@ -216,6 +216,192 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -156,17 +156,25 @@
 +					if (droidvm_reg_said < 3) {
 +						extern kern_return_t thread_get_state(thread_t, int, thread_state_t,
 +						    mach_msg_type_number_t *);
-+						arm_thread_state64_t st;
++						/* ARM_THREAD_STATE64 as a flat word array: x0-x28, fp, lr, sp, pc,
++						 * cpsr, flags.  The kernel's struct fields are named differently
++						 * from the user header's, so index by ABI order instead. */
++						uint64_t stbuf[36];
 +						mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
-+						kern_return_t kr = thread_get_state(thread, ARM_THREAD_STATE64,
-+						    (thread_state_t)&st, &cnt);
++						kern_return_t kr;
++
++						for (unsigned wi = 0; wi < 36; wi++) {
++							stbuf[wi] = 0;
++						}
++						kr = thread_get_state(thread, ARM_THREAD_STATE64,
++						    (thread_state_t)stbuf, &cnt);
 +						droidvm_reg_said++;
 +						printf("DROIDVM-REG kr=%d pc=%#llx lr=%#llx sp=%#llx "
 +						    "x0=%#llx x1=%#llx x2=%#llx x3=%#llx\n", (int)kr,
-+						    (unsigned long long)st.__pc, (unsigned long long)st.__lr,
-+						    (unsigned long long)st.__sp, (unsigned long long)st.__x[0],
-+						    (unsigned long long)st.__x[1], (unsigned long long)st.__x[2],
-+						    (unsigned long long)st.__x[3]);
++						    (unsigned long long)stbuf[32], (unsigned long long)stbuf[30],
++						    (unsigned long long)stbuf[31], (unsigned long long)stbuf[0],
++						    (unsigned long long)stbuf[1], (unsigned long long)stbuf[2],
++						    (unsigned long long)stbuf[3]);
 +					}
 +				}
 +				printf("DROIDVM-IMG pid=%d pc=%#llx ver=%u imgs=%u scanned=%u "
