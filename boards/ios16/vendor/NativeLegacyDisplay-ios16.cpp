@@ -256,6 +256,16 @@ public:
                     IOLog("ios16: cli:   struct=%#x %#x %#x %#x %#x %#x %#x %#x\n",n>0?w[0]:0,n>1?w[1]:0,
                           n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
                 }
+                if(swapSelector) {
+                    if(args->scalarOutput)for(uint32_t i=0;i<args->scalarOutputCount && i<6;i++)
+                        IOLog("ios16: cli:   out[%u]=%#llx\n",(unsigned)i,(unsigned long long)args->scalarOutput[i]);
+                    if(args->structureOutput && args->structureOutputSize>=4) {
+                        const uint32_t *w=(const uint32_t *)args->structureOutput;
+                        uint32_t n=args->structureOutputSize/4;if(n>8)n=8;
+                        IOLog("ios16: cli:   outStruct=%#x %#x %#x %#x %#x %#x %#x %#x\n",n>0?w[0]:0,n>1?w[1]:0,
+                              n>2?w[2]:0,n>3?w[3]:0,n>4?w[4]:0,n>5?w[5]:0,n>6?w[6]:0,n>7?w[7]:0);
+                    }
+                }
             }
         }
         // A wait for a swap this display is not tracking answers Busy forever (there never is a request in
@@ -595,6 +605,14 @@ out:
             if(!startHardware()){IOLog("ios16: drv: startHardware failed\n");return false;}
             IOLog("ios16: drv: startHardware ok primary=%d mapping=%d\n",(int)primary,(int)(bootMapping!=NULL));
         }
+        // The original probe() tail allocates the swap mutex at +0x1590.  This
+        // manually constructed display never runs that tail, but opaque169
+        // still locks it when selector 4 reaches the original family client.
+        unsigned char *family=reinterpret_cast<unsigned char *>(static_cast<IOMobileFramebufferLegacy *>(this));
+        void **swapLock=reinterpret_cast<void **>(family+0x1590);
+        if(!*swapLock)*swapLock=IOLockAlloc();
+        if(!*swapLock){IOLog("ios16: drv: swap lock allocation failed\n");return false;}
+        IOLog("ios16: drv: swap lock %p\n",*swapLock);
         if(primary && bootMapping)announcePoweredByFirmware();
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-pm",&enabled,sizeof(enabled));
         if(!enabled)return true;
