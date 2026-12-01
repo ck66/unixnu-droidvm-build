@@ -1,6 +1,6 @@
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -216,6 +216,191 @@
+@@ -216,6 +216,190 @@
  	ipc_port_t thread_port = IPC_PORT_NULL,
  	    task_port = IPC_PORT_NULL,
  	    task_token_port = IPC_PORT_NULL;
@@ -175,7 +175,6 @@
 +							    (unsigned long long)stk[10], (unsigned long long)stk[11]);
 +						}
 +					}
-+				}
 +				printf("DROIDVM-IMG pid=%d pc=%#llx ver=%u imgs=%u scanned=%u "
 +				    "slide=%#llx base=%#llx off=%#llx img=%#llx inimg=%#llx path=%s\n",
 +				    dpid, (unsigned long long)pc, aii.version, aii.infoArrayCount,
