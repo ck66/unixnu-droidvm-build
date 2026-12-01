@@ -101,6 +101,53 @@ def of_class(symbol):
 
 # ---------------------------------------------------------------- 1. the build
 
+
+# ---------------------------------------------------- 1b. the transport self-heals
+
+def patch_driver(path):
+    """Keep the read path alive after one slow request.
+
+    As shipped, a single 1 s request timeout (or one malformed completion) calls reset(), which
+    clears STATUS and leaves `online` false -- and nothing ever configures the device again, so
+    every later read returns kIOReturnNotReady.  On this board the cryptex lives on that
+    transport: once it goes quiet APFS logs `disk3: device is not ready` and every process that
+    faults in a page from /private/preboot dies with EXC_BAD_ACCESS (that is what killed
+    SpringBoard once the keybag stopped killing the daemons).
+
+    Three bounded changes, all marked DROIDVM_BLOCK_RECOVER:
+      - configureQueue() releases the DMA buffers it is about to replace (it is now re-entered);
+      - readSectors() re-runs the handshake when the transport is offline instead of refusing;
+      - the request deadline goes from 1 s to 5 s, and doAsyncReadWrite no longer skips the loop
+        when `online` is false (so the read path is the one place that recovers).
+    """
+    text = path.read_text()
+    if 'DROIDVM_BLOCK_RECOVER' in text:
+        return
+    edits = [
+        ('  queueMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,',
+         '  // DROIDVM_BLOCK_RECOVER: configureQueue() is re-entered after a failed request.\n'
+         '  OSSafeReleaseNULL(queueMemory);\n'
+         '  OSSafeReleaseNULL(transferMemory);\n'
+         '  queueMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,'),
+        ('  if (!online || !bytes || bytes > transferSize || (bytes & 511) ||',
+         '  // DROIDVM_BLOCK_RECOVER: a reset leaves the transport offline; bring it back here.\n'
+         '  if (!online && !configureQueue()) return kIOReturnNotReady;\n'
+         '  if (!bytes || bytes > transferSize || (bytes & 511) ||'),
+        ('  clock_interval_to_deadline(1000, kMillisecondScale, &deadline);\n  while (used[1] == usedIndex) {',
+         '  // DROIDVM_BLOCK_RECOVER: 5 s, a loaded host can take well over one second per request.\n'
+         '  clock_interval_to_deadline(5000, kMillisecondScale, &deadline);\n  while (used[1] == usedIndex) {'),
+        ('  while (online && actual < count * 512) {',
+         '  // DROIDVM_BLOCK_RECOVER: let readSectors() be the one that notices and recovers.\n'
+         '  while (actual < count * 512) {'),
+    ]
+    for anchor, replacement in edits:
+        if text.count(anchor) != 1:
+            fail('NativeVirtioBlock.cpp no longer has exactly one %r' % anchor.strip())
+        text = text.replace(anchor, replacement, 1)
+    path.write_text(text)
+    note('patched %s for transport recovery' % path.name)
+
+
 def compile_driver():
     """Build the transport archive and return (archive, object with the driver's ABI)."""
     if not SCRIPT.is_file():
@@ -155,6 +202,7 @@ def compile_driver():
             holder.symlink_to(source)
             note('linked drivers/%s -> %s' % (name, source.relative_to(TREE)))
 
+    patch_driver(source / SOURCE)
     result = subprocess.run([sys.executable, str(SCRIPT), name], cwd=str(TREE))
     if result.returncode != 0:
         fail('build-arm-driver.py %s exited %d' % (name, result.returncode))
