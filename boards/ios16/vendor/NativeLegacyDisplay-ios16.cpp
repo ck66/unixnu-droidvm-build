@@ -471,10 +471,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             native_legacy_vsync_observed(2,vsyncHz);
         }
         // On a real panel the vblank handler both reports the deadline and moves the swap queue on;
-        // slot 290 is never called from the family text itself (verified in __PLK_TEXT_EXEC), so this
-        // timer is the only thing that can hand the compositor a frame. Keep ticking while a swap is
-        // still waiting even after the last vsync client goes away.
-        if(!wanted && !pendingSwapRequest())return;
+        // slot 290 is never called from the family text itself (verified in __PLK_TEXT_EXEC) and the
+        // family's own start-swap hook (slot 284) is an empty stub, so this tick is the only thing
+        // that can hand the compositor a frame. It has to keep running like a vblank: the family only
+        // calls slot 284 when the display attributes change, which a steady composition never does.
         vsyncNext+=vsyncInterval;
         if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
         vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);
