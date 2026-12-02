@@ -217,7 +217,8 @@ require(undefined==set(bindings),'All and only actual original-class imports qua
 # prelinked IOSurface kext publishes the same accessors from __TEXT_EXEC 0x4a44000,
 # and NativeLegacyDisplay reads the ivars directly at the offsets recovered from that
 # kext's IOSurface::initWithProperties (width +0x90, height +0x94, bytesPerRow +0x98,
-# pixelFormat +0xa4, allocationSize +0xac, planeCount +0xb0, descriptor +0x30).
+# pixelFormat +0xa4, allocationSize +0xac, planeCount +0xb0, descriptor +0x38 — the
+# kext's own prepare path hands [surface+0x38] to IOMemoryDescriptor::setContext).
 # The original display-refresh notification sender (self, timestamp, continuous host time, frame interval): it sends the six-word
 # vsync message (type 5) to every client entry queued at +5592, the tail queue that selector 72's registration (slot 208) fills at
 # +5512 + type*16. The platform subclass that normally calls it on each panel vblank is not part of this port.

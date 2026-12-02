@@ -32,15 +32,17 @@ extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);
 // kernel's accessor addresses (see the builder).  The offsets are the ones this
 // board's prelinked IOSurface kext stores them at in IOSurface::initWithProperties:
 // width +0x90, height +0x94, bytesPerRow +0x98, pixelFormat +0xa4, allocationSize
-// +0xac, planeCount +0xb0.  The backing IOMemoryDescriptor is the pointer at +0x30,
-// guarded so a non-canonical field can never be dereferenced.
+// +0xac, planeCount +0xb0.  The backing IOMemoryDescriptor is +0x38: the kext's own
+// prepare path passes [this+0x38] to IOMemoryDescriptor::setContext and its exported
+// getter at 0x4a4e71c is exactly "ldr x0,[x0,#0x38]; ret".  (+0x30 is the device
+// cache: its +0x80 is an IORecursiveLock, so it is not the descriptor.)
 static inline uint64_t nativeLegacySurfaceField(OSObject *object,unsigned offset,unsigned size) {
     uint64_t value=0;
     memcpy(&value,reinterpret_cast<const unsigned char *>(object)+offset,size);
     return value;
 }
 extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *object) {
-    const uint64_t pointer=nativeLegacySurfaceField(object,0x30,8);
+    const uint64_t pointer=nativeLegacySurfaceField(object,0x38,8);
     if(pointer<0xffff000000000000ULL || (pointer&7))return nullptr;
     return reinterpret_cast<IOMemoryDescriptor *>(pointer);
 }
