@@ -39,8 +39,8 @@ extern "C" void native_legacy_swap_validation_observed(bool,unsigned,const void 
 extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32_t,uint64_t,uint64_t,uint64_t);
 // Diagnostics for the transfer stage: how many kicks the family made, how far the last one got
 // (1 gate, 2 request, 3 validated, 4 blank fill, 5 surface, 6 descriptor) and the surface it read.
-extern "C" {volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
-extern "C" {volatile uint64_t native_legacy_kick_surface;}
+extern "C" {extern volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
+extern "C" {extern volatile uint64_t native_legacy_kick_surface;}
 extern "C" bool native_legacy_prepare_scanout(void);
 extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
 extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
