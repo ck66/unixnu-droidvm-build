@@ -210,17 +210,14 @@ for i,name in enumerate(compiled):
 require(owned==sorted([0,1,7,14,84,86,87,141,155,184,188,288,290,296,301]+pure),'Exact owned method set')
 undefined={n for n,_,k in symbols if k==1 and 'IOMobileFramebufferLegacy' in n}
 require(undefined==set(bindings),'All and only actual original-class imports qualified')
-# Exact original IOSurface getters, independently observed through the real
-# original swap request. These aliases call original code; no object layout
-# is substituted and no original method/vtable is patched.
-for name,address,field,wide in [
-    ('descriptor',0xfffffff004b9ead0,48,True),('width',0xfffffff004b9ebbc,88,True),
-    ('height',0xfffffff004b9ebc4,96,True),('stride',0xfffffff004b9ebd4,104,True),
-    ('allocation',0xfffffff004b9ebfc,144,True),('format',0xfffffff004b9ebac,128,False),
-    ('planes',0xfffffff004b9ebf4,152,False)]:
-    expected=(0xf9400000 if wide else 0xb9400000)|((field//(8 if wide else 4))<<10)
-    require(read(address,8)==struct.pack('<2I',expected,0xd65f03c0),'Exact original surface getter '+name)
-    bindings['_native_legacy_surface_'+name]=address
+# iOS 16 board: the surface getters are NOT bound to the 21H461 reference kernel's
+# addresses any more.  In this board those addresses land in unrelated code (calling
+# the "descriptor" one returns 0xe00002c5 and the width one enters a logging function),
+# which is what wedged the second selector 5 inside validateSwap.  This board's own
+# prelinked IOSurface kext publishes the same accessors from __TEXT_EXEC 0x4a44000,
+# and NativeLegacyDisplay reads the ivars directly at the offsets recovered from that
+# kext's IOSurface::initWithProperties (width +0x90, height +0x94, bytesPerRow +0x98,
+# pixelFormat +0xa4, allocationSize +0xac, planeCount +0xb0, descriptor +0x30).
 # The original display-refresh notification sender (self, timestamp, continuous host time, frame interval): it sends the six-word
 # vsync message (type 5) to every client entry queued at +5592, the tail queue that selector 72's registration (slot 208) fills at
 # +5512 + type*16. The platform subclass that normally calls it on each panel vblank is not part of this port.

@@ -28,10 +28,33 @@ extern "C" void native_legacy_swap_stage(unsigned);
 extern "C" void native_legacy_client_enter(task_t,uint32_t);
 extern "C" void native_legacy_client_observed(IOReturn,IOUserClient *);
 extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);
-extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
-extern "C" uint64_t native_legacy_surface_width(OSObject *),native_legacy_surface_height(OSObject *);
-extern "C" uint64_t native_legacy_surface_stride(OSObject *),native_legacy_surface_allocation(OSObject *);
-extern "C" uint32_t native_legacy_surface_format(OSObject *),native_legacy_surface_planes(OSObject *);
+// iOS 16 board: read the surface's ivars directly instead of calling the reference
+// kernel's accessor addresses (see the builder).  The offsets are the ones this
+// board's prelinked IOSurface kext stores them at in IOSurface::initWithProperties:
+// width +0x90, height +0x94, bytesPerRow +0x98, pixelFormat +0xa4, allocationSize
+// +0xac, planeCount +0xb0.  The backing IOMemoryDescriptor is the pointer at +0x30,
+// guarded so a non-canonical field can never be dereferenced.
+static inline uint64_t nativeLegacySurfaceField(OSObject *object,unsigned offset,unsigned size) {
+    uint64_t value=0;
+    memcpy(&value,reinterpret_cast<const unsigned char *>(object)+offset,size);
+    return value;
+}
+extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *object) {
+    const uint64_t pointer=nativeLegacySurfaceField(object,0x30,8);
+    if(pointer<0xffff000000000000ULL || (pointer&7))return nullptr;
+    return reinterpret_cast<IOMemoryDescriptor *>(pointer);
+}
+extern "C" uint64_t native_legacy_surface_width(OSObject *object) {return nativeLegacySurfaceField(object,0x90,4);}
+extern "C" uint64_t native_legacy_surface_height(OSObject *object) {return nativeLegacySurfaceField(object,0x94,4);}
+extern "C" uint64_t native_legacy_surface_stride(OSObject *object) {return nativeLegacySurfaceField(object,0x98,4);}
+extern "C" uint64_t native_legacy_surface_allocation(OSObject *object) {return nativeLegacySurfaceField(object,0xac,4);}
+extern "C" uint32_t native_legacy_surface_format(OSObject *object) {return static_cast<uint32_t>(nativeLegacySurfaceField(object,0xa4,4));}
+extern "C" uint32_t native_legacy_surface_planes(OSObject *object) {
+    // +0xb0 is the count of entries in the surface's IOSurfacePlaneInfo array; a
+    // surface without plane info is the ordinary single-plane (non-planar) buffer.
+    const uint32_t count=static_cast<uint32_t>(nativeLegacySurfaceField(object,0xb0,4));
+    return count<=1?0:count;
+}
 extern "C" void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uint64_t miny,uint64_t maxx,uint64_t maxy);
 extern "C" void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *counts,uint64_t other);
 extern "C" void native_legacy_swap_validation_observed(bool,unsigned,const void *,const void *);
