@@ -136,6 +136,11 @@ volatile uint64_t native_legacy_rej_surfaces[4];
 volatile uint32_t native_legacy_rej_state[3],native_legacy_rej_options[3],native_legacy_rej_size[2],native_legacy_rej_rects[2][4];
 char native_legacy_rej_class[32];
 volatile uint64_t native_legacy_rej_surface[7];   // width, height, format, planes, stride, allocation, descriptor bytes of the last rejected surface
+// The last rejected request itself. The request lives in the kernel heap, whose virtual addresses are
+// not derivable from the text slide, so the whole buffer is copied here where the host can read it by
+// symbol. 0x8a8 is the largest offset the original verifier touches.
+volatile uint8_t native_legacy_rej_bytes[0x8a8];
+volatile uint32_t native_legacy_rej_bytes_len;
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     native_legacy_rej_surface[0]=width;native_legacy_rej_surface[1]=height;native_legacy_rej_surface[2]=format;native_legacy_rej_surface[3]=planes;
     native_legacy_rej_surface[4]=stride;native_legacy_rej_surface[5]=allocation;native_legacy_rej_surface[6]=bytes;
@@ -144,8 +149,12 @@ static void recordRejectedSwap(unsigned reason,const void *request,const void *s
     const unsigned char *bytes=reinterpret_cast<const unsigned char *>(request);
     if(!bytes)return;
     native_legacy_rej_reason=reason;
-    uint64_t surfaces[4]={};memcpy(surfaces,bytes+2624,sizeof(surfaces));
+    // iOS 16 keeps the four surface pointers at +0x888 (the original slot-296 verifier reads
+    // [request+0x888+i*8] and the single pointer at +0x898).
+    uint64_t surfaces[4]={};memcpy(surfaces,bytes+2184,sizeof(surfaces));
     for(unsigned i=0;i<4;++i)native_legacy_rej_surfaces[i]=surfaces[i];
+    memcpy((void *)native_legacy_rej_bytes,bytes,sizeof(native_legacy_rej_bytes));
+    native_legacy_rej_bytes_len=sizeof(native_legacy_rej_bytes);
     const unsigned stateOffsets[3]={792,796,800},optionOffsets[3]={804,808,812};
     for(unsigned i=0;i<3;++i){uint32_t a=0,b=0;memcpy(&a,bytes+stateOffsets[i],4);memcpy(&b,bytes+optionOffsets[i],4);
         native_legacy_rej_state[i]=a;native_legacy_rej_options[i]=b;}
