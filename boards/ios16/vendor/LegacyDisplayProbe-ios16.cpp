@@ -157,6 +157,18 @@ volatile uint32_t native_legacy_ev_ring_info[NATIVE_LEGACY_EVENTS];
 volatile uint32_t native_legacy_ev_count[32];
 volatile uint64_t native_legacy_ev_last[32];
 volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;
+// The first surfaced swap request's surface, copied out word for word before any getter is called, so
+// the field layout the kit's offsets assume can be checked against this board's IOSurface. The other
+// words are the values the validator read and the descriptor object it dereferenced.
+volatile uint64_t native_legacy_ev_surface,native_legacy_ev_memory,native_legacy_ev_memory_len;
+volatile uint64_t native_legacy_ev_surface_wh,native_legacy_ev_surface_fmt;
+volatile uint64_t native_legacy_ev_surface_stride,native_legacy_ev_surface_alloc;
+volatile uint64_t native_legacy_ev_surface_bytes[64];
+extern "C" void native_legacy_surface_dumped(void *surface) {
+    if(!surface)return;
+    native_legacy_ev_surface=(uint64_t)surface;
+    memcpy((void *)native_legacy_ev_surface_bytes,surface,0x200);
+}
 extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
     uint64_t now;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(now));
     uint32_t pos=native_legacy_ev_pos;native_legacy_ev_pos=pos+1;pos&=NATIVE_LEGACY_EVENTS-1;

@@ -1,1 +1,1 @@
-k199: event ring around selector5 / kick / retirement
+k200: stage events and a surface dump inside validateSwap

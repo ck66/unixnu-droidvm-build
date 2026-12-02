@@ -46,7 +46,11 @@ extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
 // 5/6/7 a kick reached its request and validation, 8 finishTransfer, 9/10/11/12 retirement stages,
 // 13/14 verifySwap, 15/16 the family translator call, 17 the frame tick.
 extern "C" void native_legacy_ev(unsigned,unsigned);
-extern "C" {extern volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;}
+extern "C" void native_legacy_surface_dumped(void *);
+extern "C" {extern volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;
+extern volatile uint64_t native_legacy_ev_surface,native_legacy_ev_memory,native_legacy_ev_memory_len;
+extern volatile uint64_t native_legacy_ev_surface_wh,native_legacy_ev_surface_fmt;
+extern volatile uint64_t native_legacy_ev_surface_stride,native_legacy_ev_surface_alloc;}
 // The queue-submit gate the family's workloop action tests: it only calls slot 336 when this+0x147c
 // is zero and this+0x1474 is non-zero. [0..2] are captured when a swap is validated, [3..5] at start.
 extern "C" {extern volatile uint32_t native_legacy_gate[6];}
@@ -1003,7 +1007,15 @@ out:
             // ("a primary surface is attached") and reads its pointer at +0x888, with bit31 marking
             // an attached background colour. A real frame from this board carries 0x80000007 with a
             // single IOSurface in slot 0, which the old "exactly one layer bit" test wrongly refused.
-            if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3]) {
+            // A surfaced swap is the first one that reaches the surface getters; copying the object out
+            // before any of them runs keeps the field layout readable even if a later call wedges.
+            if(surface) {
+                native_legacy_surface_dumped(surface);
+                native_legacy_ev(20,0);
+            }
+            const bool isSurface=surface && surface->metaCast("IOSurface");
+            native_legacy_ev(21,isSurface?1:0);
+            if(isSurface && !surfaces[1] && !surfaces[2] && !surfaces[3]) {
                 reason=3;bool rectangles=true;
                 const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
                 for(unsigned offset: rectOffsets) {
@@ -1016,19 +1028,30 @@ out:
                 bool options=word(kRequestOptions)==0;
                 if(width && height && rectangles && options) {
                     reason=4;
+                    native_legacy_ev(22,0);
                     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+                    native_legacy_ev_memory=(uint64_t)memory;
+                    native_legacy_ev(23,0);
+                    const uint64_t sw=native_legacy_surface_width(surface),sh=native_legacy_surface_height(surface);
+                    const uint32_t sf=native_legacy_surface_format(surface),sp=native_legacy_surface_planes(surface);
+                    native_legacy_ev_surface_wh=sw | (sh << 32);native_legacy_ev_surface_fmt=(uint64_t)sf | ((uint64_t)sp << 32);
+                    native_legacy_ev(24,0);
                     // A surface larger than the display (rows or lines padded to the GPU's alignment) is accepted: only the visible rectangle,
                     // which the request's rectangles already name as the whole display, is copied.
-                    if(native_legacy_surface_width(surface)>=width && native_legacy_surface_height(surface)>=height &&
-                       nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) &&
-                       memory && memory->metaCast("IOMemoryDescriptor") &&
-                       native_legacy_surface_bounds(width,height,native_legacy_surface_stride(surface),
-                           native_legacy_surface_allocation(surface),memory->getLength())) {
-                        reason=0;accepted=true;
+                    const bool memoryObject=memory && memory->metaCast("IOMemoryDescriptor");
+                    native_legacy_ev(25,memoryObject?1:0);
+                    const uint64_t length=memoryObject?memory->getLength():0;
+                    native_legacy_ev_memory_len=length;
+                    native_legacy_ev(26,0);
+                    const uint64_t ss=native_legacy_surface_stride(surface),sa=native_legacy_surface_allocation(surface);
+                    native_legacy_ev_surface_stride=ss;native_legacy_ev_surface_alloc=sa;
+                    const bool bounds=native_legacy_surface_bounds(width,height,ss,sa,length);
+                    native_legacy_ev(27,bounds?1:0);
+                    if(sw>=width && sh>=height && nativeScanoutFormat(sf,sp) && memoryObject && bounds) {
+                        reason=0;accepted=true;native_legacy_ev(28,0);
                     } else {
-                        native_legacy_surface_rejected(native_legacy_surface_width(surface),native_legacy_surface_height(surface),
-                            native_legacy_surface_format(surface),native_legacy_surface_planes(surface),native_legacy_surface_stride(surface),
-                            native_legacy_surface_allocation(surface),memory?memory->getLength():0);
+                        native_legacy_surface_rejected(sw,sh,sf,sp,ss,sa,length);
+                        native_legacy_ev(29,0);
                     }
                 }
             }
