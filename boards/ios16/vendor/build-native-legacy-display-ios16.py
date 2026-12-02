@@ -83,31 +83,27 @@ public:
   *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5808)=width;
   *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5812)=height;
  }
+ // iOS 16 original queue fields, from the family's own code in __PLK_TEXT_EXEC, not from the iPadOS 27 board:
+ // selector 5's commit action (0x4c16d94) enqueues the request through 0x4c1e738 into the tail queue whose head is
+ // this+0x1310 and last-pointer this+0x1318; a request's list node is next +0x968 and previous-link +0x970.
+ // +0x1568/+0x2960 (the layout this table used before) is never written in the iOS 16 family, so the pending head
+ // read there is always null.
+ static constexpr unsigned kLegacySwapHead=0x1310;
  const OriginalLegacySwapRequest *pendingSwapRequest() const {
   const OriginalLegacySwapRequest *request=nullptr;
-  memcpy(&request,reinterpret_cast<const unsigned char *>(this)+5480,sizeof(request));return request;
+  memcpy(&request,reinterpret_cast<const unsigned char *>(this)+kLegacySwapHead,sizeof(request));return request;
  }
- // The real normal scanout backend removes its pending head before calling
- // slot 295. Slot 312 is a discard path (terminal state 8), not presentation.
- // The queue is a tail queue (head at +5480, tail pointer at +5488, each request's next at +2960 and previous-link at +2968): taking the head
- // moves the next request, if a client already queued one behind it (int-132: swap 3 arrived during swap 2's GPU copy and the old
- // single-entry form refused to retire swap 2, so every wait on it stayed busy), up to the head. The original queue's reference
- // moves to the current-swap slot for the original completion body.
+ // A queued swap is retired by marking the family's queued flag (+0x54a) and then running its own
+ // completeCurrentSwap (slot 295, 0x4c21074): that walks this+0x1310, unlinks the marked request from both
+ // family lists through slot 324 (0x4c0ee58) and releases it. Taking the head out by hand would leave the
+ // family's reference and waiter wake-up behind, so the family's own dispose path is used instead.
  bool activateOnlyPendingSwap(const OriginalLegacySwapRequest *request) {
   auto self=reinterpret_cast<unsigned char *>(this);
-  auto bytes=reinterpret_cast<const unsigned char *>(request);
-  const void *current=nullptr,*head=nullptr,*tail=nullptr,*next=nullptr,*previous=nullptr;
-  memcpy(&current,self+5472,8);memcpy(&head,self+5480,8);memcpy(&tail,self+5488,8);
-  if(!request || current || head!=request)return false;
-  memcpy(&next,bytes+2960,8);memcpy(&previous,bytes+2968,8);
-  if(previous!=self+5480)return false;
-  if(next) {
-   const void *link=self+5480;
-   memcpy(const_cast<unsigned char *>(reinterpret_cast<const unsigned char *>(next))+2968,&link,8);
-  } else if(tail!=bytes+2960)return false;
-  memcpy(self+5472,&request,8);
-  if(next) {memcpy(self+5480,&next,8);}
-  else {const void *empty=nullptr,*emptyTail=self+5480;memcpy(self+5480,&empty,8);memcpy(self+5488,&emptyTail,8);}
+  const void *head=nullptr;
+  memcpy(&head,self+kLegacySwapHead,8);
+  if(!request || head!=request)return false;
+  const uint8_t queued=1;
+  memcpy(const_cast<unsigned char *>(reinterpret_cast<const unsigned char *>(request))+0x54a,&queued,1);
   return true;
  }
  void free() override;

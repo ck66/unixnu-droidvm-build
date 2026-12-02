@@ -1,1 +1,1 @@
-k197 record which kick gate stops the transfer
+k198 read the iOS 16 swap queue at +0x1310
