@@ -1,1 +1,1 @@
-k201: read IOSurface ivars at the iOS16 kext's own offsets instead of the reference getter addresses
+k202: surface backing descriptor is +0x38 (setContext / exported getter), not +0x30
