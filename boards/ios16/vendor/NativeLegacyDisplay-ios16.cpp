@@ -916,6 +916,7 @@ out:
         // or success is supplied for other layer/format/geometry contracts.
         auto bytes=reinterpret_cast<const unsigned char *>(request);
         auto word=[&](unsigned offset){uint32_t value=0;memcpy(&value,bytes+offset,4);return value;};
+        auto word64=[&](unsigned offset){uint64_t value=0;memcpy(&value,bytes+offset,8);return value;};
         OSObject *surface=nullptr;unsigned reason=1;bool accepted=false;
         uint32_t width=0,height=0,layers=0;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-validate",&enabled,sizeof(enabled));
@@ -958,10 +959,15 @@ out:
             }
         }
         if(!accepted && reason==2 && !surface && enabled==1) {
-            // No surface in any slot and every updated layer disabled over black: present a blank screen.
-            OSObject *none[4]={};memcpy(none,bytes+kRequestSurfaces,sizeof(none));
+            // The compositor's first swaps of a boot carry no surface at all (verified from the whole
+            // request buffer: +0x888, +0x898 and +0x8a0 are null, every rectangle is zero, options is
+            // zero, and only the layer mask, the background colour at +0x320 and the swap id at +0x314
+            // are set). The original verifier skips its layer comparison for such a request instead of
+            // rejecting it, so present the requested background instead.
+            bool pointers=false;
+            for(unsigned offset=0;offset<0x28;offset+=8)pointers=pointers || word64(kRequestSurfaces+offset);
             bool options=word(kRequestOptions)==0;
-            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && options && !layers) {
+            if(!pointers && width && height && options) {
                 reason=5;accepted=true;
             }
         }
