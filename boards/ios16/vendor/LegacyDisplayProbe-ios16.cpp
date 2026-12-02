@@ -144,6 +144,7 @@ volatile uint32_t native_legacy_rej_bytes_len;
 volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;
 volatile uint64_t native_legacy_kick_surface;
 volatile uint32_t native_legacy_gate[6];
+volatile uint32_t native_legacy_kick_gate[6];
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     native_legacy_rej_surface[0]=width;native_legacy_rej_surface[1]=height;native_legacy_rej_surface[2]=format;native_legacy_rej_surface[3]=planes;
     native_legacy_rej_surface[4]=stride;native_legacy_rej_surface[5]=allocation;native_legacy_rej_surface[6]=bytes;

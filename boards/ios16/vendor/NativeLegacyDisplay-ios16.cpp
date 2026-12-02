@@ -41,6 +41,7 @@ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32
 // (1 gate, 2 request, 3 validated, 4 blank fill, 5 surface, 6 descriptor) and the surface it read.
 extern "C" {extern volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
 extern "C" {extern volatile uint64_t native_legacy_kick_surface;}
+extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
 // The queue-submit gate the family's workloop action tests: it only calls slot 336 when this+0x147c
 // is zero and this+0x1474 is non-zero. [0..2] are captured when a swap is validated, [3..5] at start.
 extern "C" {extern volatile uint32_t native_legacy_gate[6];}
@@ -713,8 +714,16 @@ out:
     void kickOnce() {
         native_legacy_kick_stage=1;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
+        // Which of the stage-1 conditions stops the kick: transfer flag, already transferred, power,
+        // boot mapping, primary, and whether the family's queue holds a request at all.
+        native_legacy_kick_gate[0]=enabled;
+        native_legacy_kick_gate[1]=transferred?1:0;
+        native_legacy_kick_gate[2]=logicalPM?1:0;
+        native_legacy_kick_gate[3]=bootMapping?1:0;
+        native_legacy_kick_gate[4]=primary?1:0;
         if(enabled!=1 || transferred || !logicalPM || !bootMapping || !primary)return;
         const OriginalLegacySwapRequest *request=pendingSwapRequest();
+        native_legacy_kick_gate[5]=request?1:0;
         if(!request)return;
         native_legacy_kick_stage=2;
         if(!isValidated(request))return;
