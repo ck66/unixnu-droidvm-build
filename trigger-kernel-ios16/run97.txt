@@ -1,0 +1,1 @@
+k194 vblank tick also kicks the swap queue

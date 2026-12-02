@@ -453,7 +453,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // Selector 72's registration of a vsync client ends in kickSwapQueue (slot 290), which arms the tick; the tick stops by itself once
     // the last client is removed.
     void armVsync() {
-        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
+        // No vsync client is required: the tick is also what moves the swap queue (see vsyncTick).
+        if(!vsyncTimer || vsyncArmed)return;
         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
         vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
     }
@@ -461,13 +462,23 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void vsyncTick() {
         vsyncArmed=false;
         if(!vsyncTimer)return;
-        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+        const bool wanted=vsyncWanted();
         const uint64_t now=mach_absolute_time();
-        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
-        native_legacy_vsync_observed(1,vsyncHz);
+        if(wanted) {
+            native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+            native_legacy_vsync_observed(1,vsyncHz);
+        } else {
+            native_legacy_vsync_observed(2,vsyncHz);
+        }
+        // On a real panel the vblank handler both reports the deadline and moves the swap queue on;
+        // slot 290 is never called from the family text itself (verified in __PLK_TEXT_EXEC), so this
+        // timer is the only thing that can hand the compositor a frame. Keep ticking while a swap is
+        // still waiting even after the last vsync client goes away.
+        if(!wanted && !pendingSwapRequest())return;
         vsyncNext+=vsyncInterval;
         if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
         vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);
+        kickSwapQueue();
     }
     void startVsync() {
         unsigned hz=native_legacy_refresh_hz();
