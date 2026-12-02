@@ -1,0 +1,1 @@
+k195 tick at 60 Hz even when notifications are off

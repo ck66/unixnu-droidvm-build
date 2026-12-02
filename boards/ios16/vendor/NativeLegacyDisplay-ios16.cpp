@@ -482,7 +482,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     void startVsync() {
         unsigned hz=native_legacy_refresh_hz();
-        if(!hz || hz>240 || !primary || !bootMapping || vsyncTimer)return;
+        // The tick is also what moves the swap queue on this board (see vsyncTick), so it has to run
+        // even when the boot argument asks for no compositor notifications (sheng-vsync=0).
+        if(!hz)hz=60;
+        if(hz>240 || !primary || !bootMapping || vsyncTimer)return;
         IOWorkLoop *loop=getWorkLoop();
         if(!loop)return;
         IOTimerEventSource *timer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::vsyncFired);
