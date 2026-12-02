@@ -41,6 +41,9 @@ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32
 // (1 gate, 2 request, 3 validated, 4 blank fill, 5 surface, 6 descriptor) and the surface it read.
 extern "C" {extern volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
 extern "C" {extern volatile uint64_t native_legacy_kick_surface;}
+// The queue-submit gate the family's workloop action tests: it only calls slot 336 when this+0x147c
+// is zero and this+0x1474 is non-zero. [0..2] are captured when a swap is validated, [3..5] at start.
+extern "C" {extern volatile uint32_t native_legacy_gate[6];}
 extern "C" bool native_legacy_prepare_scanout(void);
 extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
 extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
@@ -574,6 +577,10 @@ out:
     bool start(IOService *provider) override {
         IOLog("ios16: drv: start provider=%p primary=%d mapping=%d\n",(void *)provider,(int)primary,(int)(bootMapping!=NULL));
         if(!startDisplay(provider)){IOLog("ios16: drv: startDisplay failed\n");return false;}
+        {const unsigned char *base=reinterpret_cast<const unsigned char *>(this);
+         native_legacy_gate[3]=*(volatile uint32_t *)(base+0x1474);
+         native_legacy_gate[4]=*(volatile uint32_t *)(base+0x1478);
+         native_legacy_gate[5]=*(volatile uint32_t *)(base+0x147c);}
         IOLog("ios16: drv: startDisplay ok, publishing layer + vsync\n");
         publishOneLayer();
         publishDisplayModes();
@@ -935,6 +942,10 @@ out:
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-validate",&enabled,sizeof(enabled));
         if(enabled==1 && logicalPM && primary && bootMapping && request) {
             reason=2;OSObject *surfaces[4]={};memcpy(surfaces,bytes+kRequestSurfaces,sizeof(surfaces));surface=surfaces[0];
+            {const unsigned char *base=reinterpret_cast<const unsigned char *>(this);
+             native_legacy_gate[0]=*(volatile uint32_t *)(base+0x1474);
+             native_legacy_gate[1]=*(volatile uint32_t *)(base+0x1478);
+             native_legacy_gate[2]=*(volatile uint32_t *)(base+0x147c);}
             getDisplayDimensions(&width,&height);
             // The bitmap at +0x318 is not a layer count: the original verifier only tests bit2
             // ("a primary surface is attached") and reads its pointer at +0x888, with bit31 marking
