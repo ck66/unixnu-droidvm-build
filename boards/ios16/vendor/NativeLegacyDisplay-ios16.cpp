@@ -42,6 +42,11 @@ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32
 extern "C" {extern volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
 extern "C" {extern volatile uint64_t native_legacy_kick_surface;}
 extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
+// Event ring shared with LegacyDisplayProbe: tags 1/2 selector 5 enter/leave, 3/4 kick enter/leave,
+// 5/6/7 a kick reached its request and validation, 8 finishTransfer, 9/10/11/12 retirement stages,
+// 13/14 verifySwap, 15/16 the family translator call, 17 the frame tick.
+extern "C" void native_legacy_ev(unsigned,unsigned);
+extern "C" {extern volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;}
 // The queue-submit gate the family's workloop action tests: it only calls slot 336 when this+0x147c
 // is zero and this+0x1474 is non-zero. [0..2] are captured when a swap is validated, [3..5] at start.
 extern "C" {extern volatile uint32_t native_legacy_gate[6];}
@@ -196,7 +201,9 @@ public:
         }
         if(!gTranslator)return kIOReturnNoDevice;
         inFamily=true;
+        native_legacy_ev(15,selector);
         IOReturn answer=gTranslator->externalMethod(selector,args,nullptr,nullptr,nullptr);
+        native_legacy_ev(16,(unsigned)answer&0xffffu);
         inFamily=false;
         *status=answer;
         return answer;
@@ -245,7 +252,7 @@ public:
         IOReturn familyStatus=kIOReturnNoDevice;
         IOReturn forwarded=kIOReturnUnsupported;
         const bool swapSelector=selector==3 || selector==4 || selector==5 || selector==6;
-        if(swapSelector)forwarded=familyMethod(selector,args,&familyStatus);
+        if(swapSelector){native_legacy_ev(1,selector);forwarded=familyMethod(selector,args,&familyStatus);native_legacy_ev(2,(unsigned)forwarded&0xffffu);}
         // The render server polls the wait selector at the panel rate, so logging every call would push the
         // whole boot out of the kernel's message ring: log the first few of each, then one in five hundred.
         const uint32_t nth=selector<64?(++gSelectorCalls[selector]):0;
@@ -461,6 +468,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
     void vsyncTick() {
+        native_legacy_ev(17,0);
         vsyncArmed=false;
         if(!vsyncTimer)return;
         const bool wanted=vsyncWanted();
@@ -700,9 +708,10 @@ out:
     // previous frame until the user touched it again). A retirement inside a kick only asks the running kick to loop.
     bool kicking=false,rekick=false;
     void kickSwapQueue() override {
+        native_legacy_ev(3,0);
         native_legacy_kick_calls=native_legacy_kick_calls+1;
         armVsync();
-        if(kicking){rekick=true;return;}
+        if(kicking){rekick=true;native_legacy_ev(4,0);return;}
         kicking=true;
         do {
             rekick=false;
@@ -710,8 +719,10 @@ out:
             gpuBypass=false;
         } while(rekick && !transferred);
         kicking=false;
+        native_legacy_ev(4,0);
     }
     void kickOnce() {
+        native_legacy_ev(5,0);
         native_legacy_kick_stage=1;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
         // Which of the stage-1 conditions stops the kick: transfer flag, already transferred, power,
@@ -725,8 +736,10 @@ out:
         const OriginalLegacySwapRequest *request=pendingSwapRequest();
         native_legacy_kick_gate[5]=request?1:0;
         if(!request)return;
+        native_legacy_ev(6,0);
         native_legacy_kick_stage=2;
         if(!isValidated(request))return;
+        native_legacy_ev(7,0);
         native_legacy_kick_stage=3;
         // This bounded first-frame transfer preserves the original queue's
         // resource ownership. Separately gated retirement follows the copy;
@@ -913,14 +926,27 @@ out:
         PE_parse_boot_argn("offline-legacy-retire",&retire,sizeof(retire));
         PE_parse_boot_argn("offline-legacy-cpu-present",&cpuPresent,sizeof(cpuPresent));
         if(!(retire==1 || cpuPresent==1 || force))return false;
+        // Snapshot the family's queue exactly as the completion is about to see it: a retirement that
+        // never returns can then be told apart from one that finished and left a later stage stuck.
+        {auto base=reinterpret_cast<const unsigned char *>(this);
+         const void *head=nullptr,*tail=nullptr,*next=nullptr;
+         memcpy(&head,base+kLegacySwapHead,8);memcpy(&tail,base+kLegacySwapHead+8,8);
+         if(head)memcpy(&next,reinterpret_cast<const unsigned char *>(head)+0x968,8);
+         native_legacy_ev_display=(uint64_t)this;native_legacy_ev_request=(uint64_t)request;
+         native_legacy_ev_head=(uint64_t)head;native_legacy_ev_next=(uint64_t)next;native_legacy_ev_tail=(uint64_t)tail;}
+        native_legacy_ev(9,0);
         if(!activateOnlyPendingSwap(request))return false;
+        native_legacy_ev(10,0);
         removeValidated(request);
+        native_legacy_ev(11,0);
         IOMobileFramebufferLegacy::completeCurrentSwap();
+        native_legacy_ev(12,0);
         native_legacy_retirement_observed(this);
         return true;
     }
     // Separately gated retirement after a real scanout store, shared by copied and blank frames.
     void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false) {
+        native_legacy_ev(8,request?1:0);
         // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
         // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
         if(!retireSwap(request,force))return;
@@ -950,7 +976,10 @@ out:
     bool verifySwap(const OriginalLegacySwapRequest *request) override {
         // The iOS 16 base implementation at slot 282 always returns false, so
         // selector 5 rejects every request before the queue can validate it.
-        return validateSwap(request);
+        native_legacy_ev(13,0);
+        const bool verified=validateSwap(request);
+        native_legacy_ev(14,verified?1:0);
+        return verified;
     }
     bool validateSwap(const OriginalLegacySwapRequest *request) override {
         // Qualified original request fields are packed; use memcpy for each

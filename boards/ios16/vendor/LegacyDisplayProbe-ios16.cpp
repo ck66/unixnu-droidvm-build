@@ -145,6 +145,24 @@ volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;
 volatile uint64_t native_legacy_kick_surface;
 volatile uint32_t native_legacy_gate[6];
 volatile uint32_t native_legacy_kick_gate[6];
+// Execution-order ring of the selector-5 submit, the swap kick and the retirement path. A wedge that
+// freezes the guest log can still be read out of guest memory by symbol: the last 64 events carry a
+// physical-counter timestamp (cntfrq_el0) and the per-tag counters and last times show which stage
+// stopped. Observation only; nothing here changes a decision.
+#define NATIVE_LEGACY_EVENTS 64
+volatile uint32_t native_legacy_ev_pos;
+volatile uint64_t native_legacy_ev_ring_time[NATIVE_LEGACY_EVENTS];
+volatile uint32_t native_legacy_ev_ring_tag[NATIVE_LEGACY_EVENTS];
+volatile uint32_t native_legacy_ev_ring_info[NATIVE_LEGACY_EVENTS];
+volatile uint32_t native_legacy_ev_count[32];
+volatile uint64_t native_legacy_ev_last[32];
+volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;
+extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
+    uint64_t now;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(now));
+    uint32_t pos=native_legacy_ev_pos;native_legacy_ev_pos=pos+1;pos&=NATIVE_LEGACY_EVENTS-1;
+    native_legacy_ev_ring_time[pos]=now;native_legacy_ev_ring_tag[pos]=tag;native_legacy_ev_ring_info[pos]=info;
+    if(tag<32){native_legacy_ev_count[tag]=native_legacy_ev_count[tag]+1;native_legacy_ev_last[tag]=now;}
+}
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     native_legacy_rej_surface[0]=width;native_legacy_rej_surface[1]=height;native_legacy_rej_surface[2]=format;native_legacy_rej_surface[3]=planes;
     native_legacy_rej_surface[4]=stride;native_legacy_rej_surface[5]=allocation;native_legacy_rej_surface[6]=bytes;
