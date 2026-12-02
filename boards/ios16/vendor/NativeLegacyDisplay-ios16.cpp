@@ -37,6 +37,10 @@ extern "C" void native_legacy_frame_colors_observed(const uint32_t *colors,const
 extern "C" void native_legacy_swap_validation_observed(bool,unsigned,const void *,const void *);
 // The surface of a rejected swap, as the validator read it: width, height, format, planes, stride, allocation, descriptor length.
 extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32_t,uint64_t,uint64_t,uint64_t);
+// Diagnostics for the transfer stage: how many kicks the family made, how far the last one got
+// (1 gate, 2 request, 3 validated, 4 blank fill, 5 surface, 6 descriptor) and the surface it read.
+extern "C" {volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
+extern "C" {volatile uint64_t native_legacy_kick_surface;}
 extern "C" bool native_legacy_prepare_scanout(void);
 extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
 extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
@@ -674,6 +678,7 @@ out:
     // previous frame until the user touched it again). A retirement inside a kick only asks the running kick to loop.
     bool kicking=false,rekick=false;
     void kickSwapQueue() override {
+        native_legacy_kick_calls=native_legacy_kick_calls+1;
         armVsync();
         if(kicking){rekick=true;return;}
         kicking=true;
@@ -685,10 +690,14 @@ out:
         kicking=false;
     }
     void kickOnce() {
+        native_legacy_kick_stage=1;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
         if(enabled!=1 || transferred || !logicalPM || !bootMapping || !primary)return;
         const OriginalLegacySwapRequest *request=pendingSwapRequest();
-        if(!request || !isValidated(request))return;
+        if(!request)return;
+        native_legacy_kick_stage=2;
+        if(!isValidated(request))return;
+        native_legacy_kick_stage=3;
         // This bounded first-frame transfer preserves the original queue's
         // resource ownership. Separately gated retirement follows the copy;
         // neither path signals a hardware fence, announces a vblank or
@@ -698,7 +707,9 @@ out:
         // synchronous CPU surfaces, with no GPU or display fence fabricated.
         OSObject *surface=nullptr;
         memcpy(&surface,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(surface));
+        native_legacy_kick_surface=(uint64_t)surface;
         if(!surface) {
+            native_legacy_kick_stage=4;
             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
             PE_Video blank={};
             uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
@@ -723,7 +734,9 @@ out:
             finishTransfer(request);
             return;
         }
+        native_legacy_kick_stage=5;
         if(!surface->metaCast("IOSurface"))return;
+        native_legacy_kick_stage=6;
         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
         PE_Video video={};
         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
@@ -918,17 +931,16 @@ out:
         auto word=[&](unsigned offset){uint32_t value=0;memcpy(&value,bytes+offset,4);return value;};
         auto word64=[&](unsigned offset){uint64_t value=0;memcpy(&value,bytes+offset,8);return value;};
         OSObject *surface=nullptr;unsigned reason=1;bool accepted=false;
-        uint32_t width=0,height=0,layers=0;
+        uint32_t width=0,height=0;
         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-validate",&enabled,sizeof(enabled));
         if(enabled==1 && logicalPM && primary && bootMapping && request) {
             reason=2;OSObject *surfaces[4]={};memcpy(surfaces,bytes+kRequestSurfaces,sizeof(surfaces));surface=surfaces[0];
             getDisplayDimensions(&width,&height);
-            // iOS 16 keeps the updated-layer bitmap in one word (+0x318): bits 0..3 name the
-            // layers, bit31 is the "geometry attached" flag the original verifier tests
-            // separately. This backend presents exactly one layer, so require one layer bit.
-            layers=word(kRequestMasks)&0x7FFFFFFFu;
-            if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
-               native_legacy_single_layer_state(layers,0,0)) {
+            // The bitmap at +0x318 is not a layer count: the original verifier only tests bit2
+            // ("a primary surface is attached") and reads its pointer at +0x888, with bit31 marking
+            // an attached background colour. A real frame from this board carries 0x80000007 with a
+            // single IOSurface in slot 0, which the old "exactly one layer bit" test wrongly refused.
+            if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3]) {
                 reason=3;bool rectangles=true;
                 const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
                 for(unsigned offset: rectOffsets) {
