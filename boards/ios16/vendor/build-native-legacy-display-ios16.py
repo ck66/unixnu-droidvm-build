@@ -536,7 +536,7 @@ int boot_progress_pulse_anchor(unsigned long, unsigned long long, unsigned, unsi
 volatile uint32_t native_ufs_dpu_state __attribute__((weak));
 int native_ufs_dpu_map() __attribute__((weak));
 int native_ufs_dpu_map() { return 0; }
-void ios16_hid_input_static_init() __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
+void ios16_hid_input_static_init() __asm__("__GLOBAL__sub_I_NativeHidInput.cpp") __attribute__((weak));
 void ios16_hid_input_static_init() {}
 // The key-store probe and the owned event service are linked in from here on (key-store.go), so
 // the static initializer of NativeKeyStoreEvents.cpp and native_keyevents_allocate are the real
@@ -723,6 +723,16 @@ _ar_inputs=[late,OUT/'original-bindings.o',OUT/'LegacyDisplayProbe.o',_stub16_ob
 # no-op stand-in and no AppleKeyStore service ever exists, which is what made every iOS 16 daemon
 # (and keybagd) trap in MobileKeyBag's MKBEventsRegister REQUIRE stubs.
 _ar_inputs+=[x for x in (keystore_obj,keyevents_late) if Path(x).exists()]
+# Touch (k203): the app's virtio-input bridge and the HID digitizer it feeds.  Until now the archive
+# kept only the framebuffer, so DroidVMVirtioInput and NativeHidInput stayed the weak no-op stand-ins
+# above and the guest booted with droidvm_input_start as a bare `ret` (the live ADT already carries
+# /arm-io/input-0).  The input object registers the motion sysctl, and DroidVMStubs.c supplies the
+# native_touch_probe entry and the native_touch_* globals NativeHidInput reads.
+if _HID_OK:
+    _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_obj, input_obj, stub_obj, motion_obj)
+    for _touch_obj in _touch_objs:
+        if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
+    print('ios16: touch objects %s' % ('linked' if all(Path(x).exists() for x in _touch_objs) else 'incomplete'))
 _ar_missing=[Path(x).name for x in _ar_inputs if not Path(x).exists()]
 if _ar_missing: print('ios16: %d archive inputs absent, skipping: %s' % (len(_ar_missing),_ar_missing))
 run(['xcrun','ar','rcs',archive]+[str(x) for x in _ar_inputs if Path(x).exists()])

@@ -1,1 +1,19 @@
-k150 redirect rooted trampolines path
+k203: enable touch — link the real DroidVMVirtioInput + NativeHidInput on the ios16 board
+
+The ios16 archive was bisected to the framebuffer only, so DroidVMVirtioInput and
+NativeHidInput resolved to the weak no-op stand-ins in ios16-display-stubs.cpp: k202's
+_droidvm_input_start is a bare `ret` (0xfffffff0079467c0: c0 03 5f d6, 4 bytes), and the
+live ADT already carries /arm-io/input-0 with compatible "droidvm,virtio-input"
+(dumped from the guest args region), so the device was always there and nothing read it.
+
+This run adds, to the same late archive:
+  - hid_dir/NativeHidInput.late.o  the digitizer (and its keyboard sink)
+  - HidInputProbe.o                native_hid_input_probe, which starts the above
+  - DroidVMVirtioInput.o           the virtio-mmio input worker (protocol B multi-touch)
+  - DroidVMStubs.o                 native_touch_probe entry + native_touch_* globals
+  - DroidVMMotion.o                droidvm_motion_register the input object calls
+and makes the board's weak __GLOBAL__sub_I_NativeHidInput.cpp stand-in weak, so the real
+globalized initializer wins.
+
+Expected: boot console prints "droidvm input /arm-io/input-0: ..., touch", touch injected
+over the crosvm --input multi-touch socket wakes the SpringBoard lock screen.
