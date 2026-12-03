@@ -1,1 +1,12 @@
-k152 sandbox allowlist for trampolines
+k203c: drop DroidVMStubs from the archive; the board now owns native_touch_probe
+
+k203b failed at the final link: DroidVMStubs.o's droidvm_monitor calls
+boot_process_capture/_snapshot, boot_ui_trace_*_rows, droidvm_export_poll and
+droidvm_fix_ownervisor_bootstrap, none of which this board links (they pulled in
+the whole monitor).  This run keeps only DroidVMVirtioInput.o plus the optional
+digitizer, and moves the entry into the board stubs:
+
+  * native_touch_probe() now calls droidvm_input_start();
+  * native_touch_seq/_count/_hid_reports and the 12-slot xs/ys/ids arrays are
+    defined in the board stubs (they were DroidVMStubs.c's);
+  * droidvm_motion_register() is a weak no-op (no motion devices on this board).

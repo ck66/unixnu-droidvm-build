@@ -518,7 +518,17 @@ void native_hid_input_probe() {}
 void native_keystore_probe() __attribute__((weak));
 void native_keystore_probe() {}
 void native_touch_probe() __attribute__((weak));
-void native_touch_probe() {}
+// The real entry: DroidVMVirtioInput.c's worker finds /arm-io/input-N and starts the devices
+// (k203).  Its globals were DroidVMStubs.c's; that object also drags the droidvm_monitor
+// helpers (boot process/trace/export/ownervisor), so the board supplies the six words here.
+extern void droidvm_input_start(void);
+volatile uint32_t native_touch_seq;
+volatile uint32_t native_touch_count;
+volatile uint32_t native_touch_hid_reports;
+volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
+void native_touch_probe() { droidvm_input_start(); }
+void droidvm_motion_register() __attribute__((weak));
+void droidvm_motion_register() {}
 void sheng_cpufreq_probe() __attribute__((weak));
 void sheng_cpufreq_probe() {}
 void native_legacy_request_probe() __attribute__((weak));
@@ -731,7 +741,7 @@ _ar_inputs+=[x for x in (keystore_obj,keyevents_late) if Path(x).exists()]
 # above and the guest booted with droidvm_input_start as a bare `ret` (the live ADT already carries
 # /arm-io/input-0).  The transport/entry objects do not depend on the HID stage, so link them first;
 # the digitizer follows when that stage built.
-for _touch_obj in (input_obj, stub_obj, motion_obj):
+for _touch_obj in (input_obj,):
     if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
 if _HID_OK:
     _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_obj)
