@@ -601,10 +601,11 @@ hid_dir=ROOT/'build/sheng-hid-input'
 keyevents_late=ROOT/'build/native-keystore-events'/'NativeKeyStoreEvents.late.o'
 _HID_OK=True
 try:
-    # The device repository at this ref has no scripts/build-native-hid-input.py (that stage
-    # lives in the newer iPadOS 27 tree), so build the same driver through build-arm-driver.py,
-    # which writes build/sheng-hid-input/compile-command.json for the staged compile below.
-    print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeHidInput'],text=True),end='')
+    # The published build-native-hid-input.py is pinned to the iOS 17 kernelcache, and this
+    # ref has no copy of it.  build-hid-input-ios16.py runs the same qualification against
+    # hid-device-20H392.json (this board's original IOHIDDevice: 207 slots, 0xd0, plain arm64
+    # addresses) and leaves compile-command.json for the staged copy below.
+    print(run(['python3',ROOT/'scripts/build-hid-input-ios16.py'],text=True),end='')
     hid_dir=ROOT/'build/sheng-hid-input'
     # The HID device also sends its report 1, the boot keyboard its descriptor already declares, when the board's keyboard driver tells it
     # (native_keyboard_set_sink: kits/droidvm/DroidVMVirtioInput.c, the app's virtio keyboard): NativeHidInput sends only the Home button
@@ -744,7 +745,7 @@ _ar_inputs+=[x for x in (keystore_obj,keyevents_late) if Path(x).exists()]
 for _touch_obj in (input_obj,):
     if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
 if _HID_OK:
-    _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_obj)
+    _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_dir/'hid-original-bindings.o', hid_obj)
     for _touch_obj in _touch_objs:
         if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
     print('ios16: HID digitizer %s' % ('linked' if all(Path(x).exists() for x in _touch_objs) else 'incomplete'))
@@ -755,7 +756,7 @@ if _ar_missing: print('ios16: %d archive inputs absent, skipping: %s' % (len(_ar
 run(['xcrun','ar','rcs',archive]+[str(x) for x in _ar_inputs if Path(x).exists()])
 sources=[ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
          ROOT/'drivers/GopFramebuffer/NativeLegacyRequest.h',source,hid_source,keystore_source,process_source,trace_source,ROOT/'kits/droidvm/BootUiTraceCore.h',ROOT/'kits/droidvm/BootUiTraceDetails.h',
-         ROOT/'drivers/NativeHidInput/NativeHidInput.cpp',ROOT/'scripts/build-native-hid-input.py',
+         ROOT/'drivers/NativeHidInput/NativeHidInput.cpp',ROOT/'scripts/build-hid-input-ios16.py',ROOT/'scripts/hid-device-20H392.json',ROOT/'scripts/build-native-hid-input.py',
          ROOT/'drivers/NativeKeyStoreEvents/NativeKeyStoreEvents.cpp',stub_source,policy_source,clock_source,export_source,store_source,input_source,motion_source,bootargs_source,net_source,netif_source,snd_source,media_source,audio_source,battery_source,
          ethernet_source,*ionet_sources,*gpu_sources,*virtio_gpu_sources,ROOT/'kits/droidvm/DroidVMVirtioGpu.h']
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeGOPPresenter'],text=True),end='')

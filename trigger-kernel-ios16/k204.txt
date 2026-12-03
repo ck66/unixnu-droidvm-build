@@ -1,0 +1,1 @@
+k204: bind NativeHidInput to the 20H392 original IOHIDDevice (207 slots, 0xd0, arm64)
