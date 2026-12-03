@@ -591,7 +591,10 @@ hid_dir=ROOT/'build/sheng-hid-input'
 keyevents_late=ROOT/'build/native-keystore-events'/'NativeKeyStoreEvents.late.o'
 _HID_OK=True
 try:
-    print(run(['python3',ROOT/'scripts/build-native-hid-input.py'],text=True),end='')
+    # The device repository at this ref has no scripts/build-native-hid-input.py (that stage
+    # lives in the newer iPadOS 27 tree), so build the same driver through build-arm-driver.py,
+    # which writes build/sheng-hid-input/compile-command.json for the staged compile below.
+    print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeHidInput'],text=True),end='')
     hid_dir=ROOT/'build/sheng-hid-input'
     # The HID device also sends its report 1, the boot keyboard its descriptor already declares, when the board's keyboard driver tells it
     # (native_keyboard_set_sink: kits/droidvm/DroidVMVirtioInput.c, the app's virtio keyboard): NativeHidInput sends only the Home button
@@ -726,13 +729,17 @@ _ar_inputs+=[x for x in (keystore_obj,keyevents_late) if Path(x).exists()]
 # Touch (k203): the app's virtio-input bridge and the HID digitizer it feeds.  Until now the archive
 # kept only the framebuffer, so DroidVMVirtioInput and NativeHidInput stayed the weak no-op stand-ins
 # above and the guest booted with droidvm_input_start as a bare `ret` (the live ADT already carries
-# /arm-io/input-0).  The input object registers the motion sysctl, and DroidVMStubs.c supplies the
-# native_touch_probe entry and the native_touch_* globals NativeHidInput reads.
+# /arm-io/input-0).  The transport/entry objects do not depend on the HID stage, so link them first;
+# the digitizer follows when that stage built.
+for _touch_obj in (input_obj, stub_obj, motion_obj):
+    if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
 if _HID_OK:
-    _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_obj, input_obj, stub_obj, motion_obj)
+    _touch_objs = (hid_dir/'NativeHidInput.late.o', hid_obj)
     for _touch_obj in _touch_objs:
         if Path(_touch_obj).exists(): _ar_inputs.append(_touch_obj)
-    print('ios16: touch objects %s' % ('linked' if all(Path(x).exists() for x in _touch_objs) else 'incomplete'))
+    print('ios16: HID digitizer %s' % ('linked' if all(Path(x).exists() for x in _touch_objs) else 'incomplete'))
+else:
+    print('ios16: HID digitizer unavailable; input worker linked without it')
 _ar_missing=[Path(x).name for x in _ar_inputs if not Path(x).exists()]
 if _ar_missing: print('ios16: %d archive inputs absent, skipping: %s' % (len(_ar_missing),_ar_missing))
 run(['xcrun','ar','rcs',archive]+[str(x) for x in _ar_inputs if Path(x).exists()])

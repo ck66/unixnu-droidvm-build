@@ -1,1 +1,15 @@
-k151 namei suffix match + report
+k203b: the HID stage never existed at this device ref; build it through build-arm-driver
+
+k203 kept the real input objects behind `if _HID_OK`, and the HID stage calls
+scripts/build-native-hid-input.py, which does not exist in UniXNU-droidvm at
+b8e5279d (only the newer iPadOS 27 tree has it).  So _HID_OK was always False and
+the archive stayed exactly as before: the k203 kernel artifact still has
+_droidvm_input_start at size 4 (a bare `ret`).
+
+This run:
+  * builds NativeHidInput through scripts/build-arm-driver.py, which writes
+    build/sheng-hid-input/compile-command.json for the staged compile the board
+    already does (keyboard sink + motion HID included);
+  * links DroidVMVirtioInput.o / DroidVMStubs.o / DroidVMMotion.o unconditionally,
+    and the digitizer (NativeHidInput.late.o + HidInputProbe.o) whenever it built,
+    so even a HID failure still gives the real input worker and its console log.
