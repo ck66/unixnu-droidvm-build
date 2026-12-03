@@ -1,0 +1,1 @@
+k205: board stub for the HID button sink (k204's only link error)

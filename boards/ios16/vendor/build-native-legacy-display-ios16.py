@@ -527,6 +527,13 @@ volatile uint32_t native_touch_count;
 volatile uint32_t native_touch_hid_reports;
 volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
 void native_touch_probe() { droidvm_input_start(); }
+// The HID driver registers a hardware-button sink when it starts.  In sheng's tree that symbol
+// lives in kits/droidvm/DroidVMStubs.c, which this board does not link (it drags the droidvm
+// monitor faces), so the reference had no definition and the link reported it undefined even
+// though the driver declares it weak_import.  No buttons are wired on this board; the boot
+// keyboard goes through native_keyboard_set_sink (DroidVMVirtioInput.c).
+void native_buttons_set_sink(void (*)(void *, uint32_t), void *) __attribute__((weak));
+void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
 void droidvm_motion_register() __attribute__((weak));
 void droidvm_motion_register() {}
 void sheng_cpufreq_probe() __attribute__((weak));
