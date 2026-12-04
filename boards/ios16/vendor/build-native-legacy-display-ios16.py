@@ -630,6 +630,7 @@ try:
         print('ios16: event-service HID driver staged')
     print(run(['python3',ROOT/'scripts/build-hid-input-ios16.py'],text=True),end='')
     hid_dir=ROOT/'build/sheng-hid-input'
+    hid_text=hid_original.read_text()
     hid_keyboard=('    // DroidVM (build-native-legacy-display.py): the keyboard driver calls keyboardNotify with each boot keyboard state (modifier\n'
                   '    // byte, reserved byte, six usages), sent as report 1.\n'
                   '    static void keyboardNotify(void *context,const uint8_t *keys) {\n'
