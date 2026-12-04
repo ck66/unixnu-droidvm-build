@@ -618,7 +618,18 @@ try:
     # (native_keyboard_set_sink: kits/droidvm/DroidVMVirtioInput.c, the app's virtio keyboard): NativeHidInput sends only the Home button
     # and touch, so no key typed on the phone reached iOS. Compiled from a staged copy with build-arm-driver.py's own command, after the
     # HID build's audit: only static members are added, its vtable and original bindings stay as audited.
-    hid_original=ROOT/'drivers/NativeHidInput/NativeHidInput.cpp';hid_text=hid_original.read_text()
+    # iOS 16 board: the same staged copy also brings up the kernel IOHIDEventDriver on the private
+    # IOHIDInterface this device publishes (metaclass allocate + init/attach/start), because the
+    # generic HID event service on this OS is a DriverKit dext whose user-space host never starts
+    # in this guest.  The staged source is put in place before build-hid-input-ios16.py compiles
+    # the driver, so that audit compiles exactly what the kernel links.
+    _hid_staged=Path(__file__).resolve().parent/'NativeHidInput-ios16.cpp'
+    hid_original=ROOT/'drivers/NativeHidInput/NativeHidInput.cpp'
+    if _hid_staged.exists() and hid_original.exists():
+        hid_original.write_text(_hid_staged.read_text())
+        print('ios16: event-service HID driver staged')
+    print(run(['python3',ROOT/'scripts/build-hid-input-ios16.py'],text=True),end='')
+    hid_dir=ROOT/'build/sheng-hid-input'
     hid_keyboard=('    // DroidVM (build-native-legacy-display.py): the keyboard driver calls keyboardNotify with each boot keyboard state (modifier\n'
                   '    // byte, reserved byte, six usages), sent as report 1.\n'
                   '    static void keyboardNotify(void *context,const uint8_t *keys) {\n'
@@ -660,6 +671,14 @@ try:
 except Exception as _e:
     print('ios16: HID input unavailable (%s: %s); archive continues without it' % (type(_e).__name__,_e))
     _HID_OK=False
+# The kernel IOHIDEventService/IOHIDEventDriver ABI this board's own IOHIDFamily
+# carries (218 + 219 slots, dispatchEvent 198, handleInterruptReport 218).  It is
+# recorded and re-measured against the prelinked reference; the driver itself
+# brings the original class up through its metaclass, so nothing here is linked.
+try:
+    print(run(['python3',ROOT/'scripts/build-hid-event-ios16.py'],text=True),end='')
+except Exception as _e:
+    print('ios16: event ABI record unavailable (%s: %s)' % (type(_e).__name__,_e))
 # iOS 16 board: this stage is pinned to the 21H461 kernelcache (byte-exact instructions, fixed
 # vtable addresses).  The display archive does not need it to produce an IOFramebuffer, so a
 # failure here is reported and the archive is built from what this board can produce.

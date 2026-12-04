@@ -1,0 +1,1 @@
+k207: bring up the kernel IOHIDEventDriver on our IOHIDInterface (iOS16 has no generic kernel event personality)

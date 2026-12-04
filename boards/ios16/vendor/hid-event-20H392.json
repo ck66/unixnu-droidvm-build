@@ -1,0 +1,335 @@
+{
+  "source": "com.apple.iokit.IOHIDFamily-1915.140.3.702.1 in the 20H392 kernelcache (kc16.raw): arm64, no ptrauth. Class registration decoded from __mod_init_func; instance vtables located by the [gMetaClass][super][0][0] preamble and qualified by the class constructor storing the vptr, by slot counts from the 1915 headers and by exact instruction bytes. This board\u2019s prelinked kexts sit 0x1000000 lower (stock address - 0x1000000 = board address); the C2/D2 bytes were checked against out/k205/kernel/kernel.macho.",
+  "kernelcache_sha256": "1c1e2d36a0c0daef07e4c6d2ac544eed08ab8e17a045ce8f95195a099bdadcc4",
+  "board_kernel_sha256": "3087c03d60c02b162d14a9b81a6daea8ca4df3c4c2ca6a503f09d348ee0e86c3",
+  "address_convention": "addresses are stock kc16 kernel VAs; apply -0x1000000 to every kext address for this board. __ZTV points to the vptr-16 word pair (0,0); the [gMetaClass][super gMetaClass] words sit at vptr-32/-24. The object vptr stored by the constructor is the address point (first slot).",
+  "classes": {
+    "IOHIDEventService": {
+      "gMetaClass": "0xfffffff007a129d0",
+      "super_metaclass": "0xfffffff0078baf08",
+      "instance_size": "0xc8",
+      "vtable": "0xfffffff006cbfb20",
+      "ZTV": "0xfffffff006cbfb10",
+      "slots": 218,
+      "C2": "0xfffffff005738530",
+      "C1": "0xfffffff005738550",
+      "D2": "0xfffffff005738570",
+      "D1": "0xfffffff005738574",
+      "D0": "0xfffffff005738578",
+      "C2_bytes": "fd7bbfa9fd0300915d90009428ac00f008812c91080000f9fd7bc1a8c0035fd6",
+      "D2_bytes": "5290001451900014f44fbea9fd7b01a9",
+      "named_slots": {
+        "handleStart": {
+          "slot": 168,
+          "target": "0xfffffff00573a5ac"
+        },
+        "handleStop": {
+          "slot": 169,
+          "target": "0xfffffff00573a5b4"
+        },
+        "getTransport": {
+          "slot": 170,
+          "target": "0xfffffff00573a5b8"
+        },
+        "getLocationID": {
+          "slot": 171,
+          "target": "0xfffffff00573a6c8"
+        },
+        "getVendorID": {
+          "slot": 172,
+          "target": "0xfffffff00573a754"
+        },
+        "getVendorIDSource": {
+          "slot": 173,
+          "target": "0xfffffff00573a7e0"
+        },
+        "getProductID": {
+          "slot": 174,
+          "target": "0xfffffff00573a86c"
+        },
+        "getVersion": {
+          "slot": 175,
+          "target": "0xfffffff00573a8f8"
+        },
+        "getCountryCode": {
+          "slot": 176,
+          "target": "0xfffffff00573a984"
+        },
+        "getManufacturer": {
+          "slot": 177,
+          "target": "0xfffffff00573a5fc"
+        },
+        "getProduct": {
+          "slot": 178,
+          "target": "0xfffffff00573a640"
+        },
+        "getSerialNumber": {
+          "slot": 179,
+          "target": "0xfffffff00573a684"
+        },
+        "getReportElements": {
+          "slot": 180,
+          "target": "0xfffffff00573aa10"
+        },
+        "setElementValue": {
+          "slot": 181,
+          "target": "0xfffffff00573aa18"
+        },
+        "getElementValue": {
+          "slot": 182,
+          "target": "0xfffffff00573aa24"
+        },
+        "dispatchKeyboardEvent": {
+          "slot": 183,
+          "target": "0xfffffff00573ab54"
+        },
+        "dispatchRelativePointerEvent": {
+          "slot": 184,
+          "target": "0xfffffff00573ac70"
+        },
+        "dispatchAbsolutePointerEvent": {
+          "slot": 185,
+          "target": "0xfffffff00573ac7c"
+        },
+        "dispatchScrollWheelEvent": {
+          "slot": 186,
+          "target": "0xfffffff00573ad28"
+        },
+        "dispatchTabletPointerEvent": {
+          "slot": 187,
+          "target": "0xfffffff00573ad40"
+        },
+        "dispatchTabletProximityEvent": {
+          "slot": 188,
+          "target": "0xfffffff00573ad7c"
+        },
+        "setSystemProperties": {
+          "slot": 189,
+          "target": "0xfffffff005739bc4"
+        },
+        "getDeviceUsagePairs": {
+          "slot": 190,
+          "target": "0xfffffff00573adbc"
+        },
+        "getReportInterval": {
+          "slot": 191,
+          "target": "0xfffffff00573af94"
+        },
+        "dispatchMultiAxisPointerEvent": {
+          "slot": 192,
+          "target": "0xfffffff00573b01c"
+        },
+        "dispatchDigitizerEvent": {
+          "slot": 193,
+          "target": "0xfffffff00573b724"
+        },
+        "dispatchDigitizerEventWithTiltOrientation": {
+          "slot": 194,
+          "target": "0xfffffff00573b754"
+        },
+        "dispatchDigitizerEventWithPolarOrientation": {
+          "slot": 195,
+          "target": "0xfffffff00573b7c0"
+        },
+        "dispatchUnicodeEvent": {
+          "slot": 196,
+          "target": "0xfffffff00573b82c"
+        },
+        "open": {
+          "slot": 197,
+          "target": "0xfffffff00573bd50"
+        },
+        "dispatchEvent": {
+          "slot": 198,
+          "target": "0xfffffff00573bdcc"
+        },
+        "getPrimaryUsagePage": {
+          "slot": 199,
+          "target": "0xfffffff00573bfc8"
+        },
+        "getPrimaryUsage": {
+          "slot": 200,
+          "target": "0xfffffff00573c06c"
+        },
+        "copyEvent": {
+          "slot": 201,
+          "target": "0xfffffff00573c110"
+        },
+        "dispatchStandardGameControllerEvent": {
+          "slot": 202,
+          "target": "0xfffffff00573b89c"
+        },
+        "dispatchExtendedGameControllerEvent": {
+          "slot": 203,
+          "target": "0xfffffff00573b92c"
+        },
+        "dispatchBiometricEvent": {
+          "slot": 204,
+          "target": "0xfffffff00573b9c8"
+        },
+        "copyEventForClient": {
+          "slot": 205,
+          "target": "0xfffffff00573c2b4"
+        },
+        "copyPropertyForClient": {
+          "slot": 206,
+          "target": "0xfffffff00573c2bc"
+        },
+        "setPropertiesForClient": {
+          "slot": 207,
+          "target": "0xfffffff00573c2c4"
+        },
+        "openForClient": {
+          "slot": 208,
+          "target": "0xfffffff00573c2d0"
+        },
+        "closeForClient": {
+          "slot": 209,
+          "target": "0xfffffff00573c2d8"
+        },
+        "dispatchExtendedGameControllerEventWithThumbstickButtons": {
+          "slot": 210,
+          "target": "0xfffffff00573c2dc"
+        },
+        "copyMatchingEvent": {
+          "slot": 211,
+          "target": "0xfffffff00573c3c8"
+        },
+        "dispatchScrollWheelEventWithFixed": {
+          "slot": 212,
+          "target": "0xfffffff00573c3d0"
+        },
+        "dispatchKeyboardEventWithCounts": {
+          "slot": 213,
+          "target": "0xfffffff00573c4f8"
+        },
+        "completeCopyEvent": {
+          "slot": 214,
+          "target": "0xfffffff00573ce44"
+        },
+        "completeSetProperties": {
+          "slot": 215,
+          "target": "0xfffffff00573ce48"
+        },
+        "completeSetLED": {
+          "slot": 216,
+          "target": "0xfffffff00573ce4c"
+        },
+        "dispatchExtendedGameControllerEventWithOptionalButtons": {
+          "slot": 217,
+          "target": "0xfffffff00573ce50"
+        }
+      },
+      "base_overrides": {
+        "init": {
+          "slot": 21,
+          "target": "0xfffffff005738614"
+        },
+        "setProperty": {
+          "slot": 23,
+          "target": "0xfffffff00773d890"
+        },
+        "willTerminate": {
+          "slot": 76,
+          "target": "0xfffffff007744820"
+        },
+        "handleOpen": {
+          "slot": 91,
+          "target": "0xfffffff00573a3d4"
+        },
+        "handleClose": {
+          "slot": 92,
+          "target": "0xfffffff00573a4a8"
+        },
+        "matchPropertyTable": {
+          "slot": 101,
+          "target": "0xfffffff005739b2c"
+        },
+        "message": {
+          "slot": 132,
+          "target": "0xfffffff00573c280"
+        },
+        "newUserClient": {
+          "slot": 140,
+          "target": "0xfffffff00573c118"
+        },
+        "handleReport": {
+          "slot": 181,
+          "target": "0xfffffff00573aa18"
+        }
+      },
+      "header_artifact": "IOHIDFamily/IOHIDEventService.h at tag IOHIDFamily-1915.140.3"
+    },
+    "IOHIDEventDriver": {
+      "gMetaClass": "0xfffffff007a12c30",
+      "super_metaclass": "0xfffffff007a129d0",
+      "instance_size": "0x108",
+      "vtable": "0xfffffff006cc0770",
+      "ZTV": "0xfffffff006cc0760",
+      "slots": 219,
+      "C2": "0xfffffff00573e008",
+      "C1": "0xfffffff00573e028",
+      "D2": "0xfffffff00573e048",
+      "D1": "0xfffffff00573e04c",
+      "D0": "0xfffffff00573e050",
+      "C2_bytes": "fd7bbfa9fd03009148e9ff9708ac00d008c11d91080000f9fd7bc1a8c0035fd6",
+      "D2_bytes": "4ae9ff1749e9ff17f44fbea9fd7b01a9",
+      "new_slots": {
+        "handleInterruptReport": {
+          "slot": 218,
+          "target": "0xfffffff0057444e8"
+        }
+      },
+      "overridden_base_slots": [
+        0,
+        1,
+        7,
+        14,
+        21,
+        44,
+        77,
+        168,
+        169,
+        170,
+        171,
+        172,
+        173,
+        174,
+        175,
+        176,
+        177,
+        178,
+        179,
+        180,
+        181,
+        182,
+        198,
+        201,
+        211
+      ],
+      "overrides": {
+        "init": {
+          "slot": 21,
+          "target": "0xfffffff00573e1c0"
+        },
+        "handleReport": {
+          "slot": 181,
+          "target": "0xfffffff005748120"
+        }
+      },
+      "header_artifact": "IOHIDFamily/IOHIDEventDriver.h at tag IOHIDFamily-1915.140.3"
+    },
+    "IOHIDEvent": {
+      "gMetaClass": "0xfffffff007a12c58",
+      "instance_size": "0x50",
+      "note": "event object; factories are the IOHIDEvent::* statics in IOHIDFamily.cpp"
+    }
+  },
+  "dispatch_event_slot": 198,
+  "handle_interrupt_report_slot": 218,
+  "k205_runtime_class_sizes": {
+    "IOHIDEventDriver": 264,
+    "IOHIDEventService": 200,
+    "IOHIDDevice": 208
+  }
+}
