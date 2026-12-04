@@ -648,6 +648,25 @@ try:
              '        if(!touchOnly)native_keyboard_set_sink(nullptr,nullptr);\n')):
         require(hid_text.count(anchor)==1,'NativeHidInput.cpp no longer has exactly one '+anchor.strip())
         hid_text=hid_text.replace(anchor,replacement)
+    # k206: a Gamepad Application collection ahead of the keyboard one, so this board's *kernel*
+    # IOHIDEventDriver is what drives the device.  iOS 16 has no generic kernel HID event
+    # personality: IOHIDFamily's only IOHIDEventDriver personality is "HID Game Controller
+    # Pointing Driver" (IOProviderClass IOHIDInterface, DeviceUsagePairs 0x01/0x05 and
+    # 0x01/0x04), while every other interface is given to the DriverKit
+    # com.apple.AppleUserHIDDrivers, whose user server never starts in this guest (~120 s user
+    # server timeout), so no IOHIDEvent ever reaches backboardd.  IOHIDDevice publishes every
+    # top-level collection in DeviceUsagePairs, and an IOHIDInterface that is not a multiple-
+    # interface device matches through its provider's table (IOHIDInterface::matchPropertyTable),
+    # so one Gamepad collection lets the kernel driver attach to the whole single interface; the
+    # driver parses all collections, so the digitizer below keeps producing digitizer events.
+    # Report 4 is the gamepad report and is never sent.  The live checkpoint then publishes
+    # Digitizer/Touch Screen (0x0D/0x04, Built-In) on the service, which backboardd requires.
+    gamepad=('    0x05,0x01,0x09,0x05,0xa1,0x01,0x85,0x04,\n'
+             '    0x09,0x30,0x09,0x31,0x15,0x00,0x26,0xff,0x00,0x75,0x08,0x95,0x02,0x81,0x02,\n'
+             '    0xc0,\n')
+    descriptor_head='    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,\n'
+    require(hid_text.count(descriptor_head)==1,'NativeHidInput.cpp descriptor head is unique')
+    hid_text=hid_text.replace(descriptor_head,gamepad+descriptor_head,1)
     # The board's motion sensors as HID devices, in the same translation unit so the same late initializer registers their metaclass.
     hid_text+='\n'+(ROOT/'kits/droidvm/DroidVMMotionHid.inc').read_text()
     # the same file name: the late static initializer is named after it (__GLOBAL__sub_I_NativeHidInput.cpp)

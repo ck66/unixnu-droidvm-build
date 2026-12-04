@@ -1,0 +1,1 @@
+k206: Gamepad Application collection first in the HID report descriptor, so the iOS 16 kernel IOHIDEventDriver (HID Game Controller Pointing Driver) matches the device instead of the DriverKit AppleUserHIDEventDriver whose user server never starts.
