@@ -541,10 +541,25 @@ void native_touch_probe() { droidvm_input_start(); }
 // The HID driver registers a hardware-button sink when it starts.  In sheng's tree that symbol
 // lives in kits/droidvm/DroidVMStubs.c, which this board does not link (it drags the droidvm
 // monitor faces), so the reference had no definition and the link reported it undefined even
-// though the driver declares it weak_import.  No buttons are wired on this board; the boot
-// keyboard goes through native_keyboard_set_sink (DroidVMVirtioInput.c).
+// though the driver declares it weak_import.  No physical buttons are wired on this board: the
+// input worker polls native_buttons_mask (report 2 bits: 2 Power, 4 Volume+, 8 Volume-) and
+// forwards a change to the HID driver, so a Power press can wake the guest display.
+static void (*native_buttons_sink)(void *, uint32_t);
+static void *native_buttons_sink_context;
+volatile uint32_t native_buttons_mask;
 void native_buttons_set_sink(void (*)(void *, uint32_t), void *) __attribute__((weak));
-void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
+void native_buttons_set_sink(void (*sink)(void *, uint32_t), void *context) {
+    native_buttons_sink_context = context;
+    __atomic_store_n(&native_buttons_sink, sink, __ATOMIC_RELEASE);
+}
+void native_buttons_poll(void) {
+    static uint32_t last;
+    uint32_t now = __atomic_load_n(&native_buttons_mask, __ATOMIC_RELAXED);
+    if (now == last) return;
+    last = now;
+    void (*sink)(void *, uint32_t) = __atomic_load_n(&native_buttons_sink, __ATOMIC_ACQUIRE);
+    if (sink) sink(native_buttons_sink_context, now);
+}
 void droidvm_motion_register() __attribute__((weak));
 void droidvm_motion_register() {}
 void sheng_cpufreq_probe() __attribute__((weak));

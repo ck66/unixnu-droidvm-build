@@ -106,6 +106,8 @@ extern void droidvm_motion_register(void);
 extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
 
+extern void native_buttons_poll(void);
+
 // Register accesses are single loads and stores with a plain base register: the hypervisor emulates a trapped MMIO access
 // from the syndrome, and a post-indexed or paired access (what a byte loop compiles to) has none -- the guest gets a
 // synchronous external abort instead.
@@ -550,6 +552,7 @@ static void droidvm_input_worker(void *parameter, wait_result_t result) {
         // sleep end at once.
         const uint64_t seen = __atomic_load_n(&droidvm_input_irq_counts[0], __ATOMIC_RELAXED);
         for (unsigned k = 0; k < droidvm_input_count; ++k) input_poll(&droidvm_inputs[k]);
+        native_buttons_poll();
         if (droidvm_input_heartbeat && ++passes >= 500) {
             passes = 0;
             printf("droidvm input hb: events %lu frames %lu irq %lu wakes %lu guard %lu\n",
