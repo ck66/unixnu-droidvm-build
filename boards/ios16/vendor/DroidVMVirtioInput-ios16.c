@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+// Touch from the phone's screen. The DroidVM app hands the touches on its VM screen to crosvm, which turns them into a
+// virtio-input multi-touch device (protocol B: slots, tracking ids, positions, SYN_REPORT); --virtio-mmio-input puts
+// the app's input devices on the virtio-mmio transport, and make-droidvm-adt.py (--input-mmio) publishes their windows
+// as /arm-io/input-N, compatible "droidvm,virtio-input". A worker here polls the event queues of the ones it
+// recognises -- a direct multi-touch screen, and an absolute pointer as one finger while its button is down -- and
+// publishes the finger set where NativeHidInput's digitizer reads it every 8 ms (native_touch_*, a seqlock: odd
+// while written; DroidVMStubs.c), on the 30480 x 20320 axes it expects. The other input devices stay unconfigured.
+//
+// Motion sensors (crosvm --input motion, or any evdev accelerometer: INPUT_PROP_ACCELEROMETER with ABS_X/Y/Z, the gravity vector
+// in the panel's frame, Y up the panel) are read too. Their latest values, and the device orientation they say, are published in
+// droidvm_motion for DroidVMMotion.c's sysctl, where the owner tool that tells backboardd the device orientation reads them.
+//
+// NativeHidInput tells a lifted finger by the list getting shorter: whatever was published past the new count is
+// reported up. A finger that lifts while one published after it stays down is therefore first moved to the end of
+// the list (still down, where it was) and the list is shortened only once the digitizer has reported that order.
+//
+// droidvm-input=0 leaves the devices alone.
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <kern/thread.h>
+#include <kern/clock.h>
+#include <kern/sched_prim.h>
+#include <kern/misc_protos.h>
+#include <machine/machine_routines.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
+
+extern void IOSleep(unsigned milliseconds);
+// ArmCpu (the GIC): a handler for one SPI, run in the primary interrupt context before the EOI; 0 when attached.
+extern int armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
+
+#define DROIDVM_INPUT_DEVICES 8
+#define DROIDVM_INPUT_BUFFERS 64       // crosvm's event queue size
+#define DROIDVM_INPUT_SLOTS 10
+#define DROIDVM_INPUT_POLL_MS 4
+// With every device's interrupt attached the worker sleeps until one fires, looking anyway after this long (ms) in case one
+// was lost.  A window that never attached one keeps the 4 ms polling loop.
+#define DROIDVM_INPUT_GUARD_MS 16
+#define DROIDVM_TOUCH_FINGERS 10       // NativeHidInput's report
+#define DROIDVM_TOUCH_AXIS_X 30480
+#define DROIDVM_TOUCH_AXIS_Y 20320
+// A finger that comes down within this share (percent) of the screen's bottom starts at the bottom edge. iPadOS takes a swipe
+// as the Home gesture only from the edge band (NativeHidInput: 48 of 2032 rows, ~19 px of 800), and on the phone that band
+// lies in Android's own navigation gesture area, which keeps those touches for itself. "Bottom" is the panel edge gravity
+// points at when motion sensors say which (the device held sideways puts the Home gesture on a side of the panel), and the
+// panel's own bottom when they do not.
+#define DROIDVM_TOUCH_BOTTOM_SNAP 4
+
+enum { EV_SYN = 0, EV_KEY = 1, EV_ABS = 3 };
+enum { SYN_REPORT = 0, ABS_X = 0, ABS_Y = 1, ABS_Z = 2, ABS_RZ = 5, ABS_MT_SLOT = 0x2f, ABS_MT_POSITION_X = 0x35,
+       ABS_MT_POSITION_Y = 0x36, ABS_MT_TRACKING_ID = 0x39, BTN_LEFT = 0x110, BTN_TOUCH = 0x14a, INPUT_PROP_DIRECT = 1,
+       INPUT_PROP_ACCELEROMETER = 6, KEY_ENTER = 28, KEY_A = 30 };
+enum { CFG_ID_NAME = 1, CFG_PROP_BITS = 0x10, CFG_EV_BITS = 0x11, CFG_ABS_INFO = 0x12 };
+enum { KIND_NONE, KIND_TOUCH, KIND_POINTER, KIND_KEYBOARD, KIND_MOTION };
+// UIDeviceOrientation, as backboardd takes it: 0 not known (lying flat, or between two), 1 portrait, 2 upside down, 3 landscape
+// left (the Home side on the right: the panel's left edge down), 4 landscape right (its right edge down).
+enum { ORIENTATION_UNKNOWN, ORIENTATION_PORTRAIT, ORIENTATION_UPSIDE_DOWN, ORIENTATION_LANDSCAPE_LEFT,
+       ORIENTATION_LANDSCAPE_RIGHT };
+
+struct droidvm_input_desc { uint64_t address; uint32_t length; uint16_t flags, next; };
+struct droidvm_input_event { uint16_t type, code; int32_t value; };
+_Static_assert(sizeof(struct droidvm_input_desc) == 16 && sizeof(struct droidvm_input_event) == 8, "VirtIO wire layout");
+
+// One page per queue: descriptors at 0, the driver ring at 1024, the device ring at 2048 (64 entries fit).
+static uint8_t droidvm_input_queues[DROIDVM_INPUT_DEVICES][2][4096] __attribute__((aligned(4096)));
+static struct droidvm_input_event droidvm_input_buffers[DROIDVM_INPUT_DEVICES][DROIDVM_INPUT_BUFFERS] __attribute__((aligned(4096)));
+
+struct droidvm_input {
+    uintptr_t registers;
+    unsigned kind, index;
+    uint16_t size, used;
+    int32_t min_x, span_x, min_y, span_y;
+    unsigned slot;
+    struct { int32_t id, x, y; } slots[DROIDVM_INPUT_SLOTS];   // id -1: no finger
+    int32_t pointer_x, pointer_y;
+    bool pointer_down;
+    uint8_t key_modifiers, keys[6];   // a keyboard's boot report state: modifier bits and up to six usages held
+    bool keys_changed;
+    int32_t motion[6];                 // motion sensors: ABS_X..ABS_RZ as last reported
+};
+static struct droidvm_input droidvm_inputs[DROIDVM_INPUT_DEVICES];
+static unsigned droidvm_input_count;
+
+// For the host rig (peek.py): devices found, recognised (kinds: 1 touch, 2 pointer, 3 keyboard, 4 motion, 0 left alone), events and frames
+// seen, keyboard reports sent.
+volatile uint32_t droidvm_input_found, droidvm_input_started, droidvm_input_kinds[DROIDVM_INPUT_DEVICES];
+volatile uint64_t droidvm_input_events, droidvm_input_frames, droidvm_input_published, droidvm_input_key_reports;
+char droidvm_input_names[DROIDVM_INPUT_DEVICES][48];
+
+// Interrupt bookkeeping: [0] handled, [1] sleeps, [2] guard wake-ups, [3] taken after the look, [4] windows attached.
+volatile uint64_t droidvm_input_irq_counts[5];
+volatile uint32_t droidvm_input_irq_devices;
+static volatile uint32_t droidvm_input_heartbeat;
+
+// The motion sensors' latest frame and the orientation it says (DroidVMMotion.c publishes it as kern.droidvm_motion). seq is
+// odd while a frame is written, so a reader that sees the same even seq before and after its copy has a whole one.
+struct droidvm_motion { volatile uint32_t seq; int32_t orientation, accel[3], gyro[3]; };
+struct droidvm_motion droidvm_motion;
+extern void droidvm_motion_register(void);
+
+extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
+extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
+
+// Register accesses are single loads and stores with a plain base register: the hypervisor emulates a trapped MMIO access
+// from the syndrome, and a post-indexed or paired access (what a byte loop compiles to) has none -- the guest gets a
+// synchronous external abort instead.
+static uint32_t input_read32(const struct droidvm_input *d, unsigned offset) {
+    uint32_t value;
+    __asm__ volatile("ldr %w0, [%1]" : "=r"(value) : "r"(d->registers + offset) : "memory");
+    return value;
+}
+static uint8_t input_read8(const struct droidvm_input *d, unsigned offset) {
+    uint32_t value;
+    __asm__ volatile("ldrb %w0, [%1]" : "=r"(value) : "r"(d->registers + offset) : "memory");
+    return (uint8_t)value;
+}
+static void input_write32(const struct droidvm_input *d, unsigned offset, uint32_t value) {
+    __asm__ volatile("str %w0, [%1]\n\tdsb oshst" :: "r"(value), "r"(d->registers + offset) : "memory");
+}
+static void input_write8(const struct droidvm_input *d, unsigned offset, uint8_t value) {
+    __asm__ volatile("strb %w0, [%1]\n\tdsb oshst" :: "r"((uint32_t)value), "r"(d->registers + offset) : "memory");
+}
+static void input_write64(const struct droidvm_input *d, unsigned offset, uint64_t value) {
+    input_write32(d, offset, (uint32_t)value);
+    input_write32(d, offset + 4, (uint32_t)(value >> 32));
+}
+static inline void input_barrier(void) { __asm__ volatile("dmb osh" ::: "memory"); }
+
+// The virtio-input configuration: select and subsel at 0x100/0x101, the answer's size at 0x102, its bytes from 0x108.
+static unsigned input_config(const struct droidvm_input *d, uint8_t select, uint8_t subsel, uint8_t *out, unsigned max) {
+    input_write8(d, 0x100, select);
+    input_write8(d, 0x101, subsel);
+    unsigned size = input_read8(d, 0x102);
+    if (size > max) size = max;
+    for (unsigned i = 0; i < size; ++i) out[i] = input_read8(d, 0x108 + i);
+    return size;
+}
+static bool input_bit(const uint8_t *bits, unsigned size, unsigned bit) {
+    return bit / 8 < size && (bits[bit / 8] >> (bit % 8) & 1);
+}
+static bool input_axis(const struct droidvm_input *d, uint8_t axis, int32_t *min, int32_t *span) {
+    uint8_t info[20];
+    if (input_config(d, CFG_ABS_INFO, axis, info, sizeof(info)) < 8) return false;
+    int32_t lo, hi;
+    memcpy(&lo, info, 4);
+    memcpy(&hi, info + 4, 4);
+    if (hi <= lo) return false;
+    *min = lo;
+    *span = hi - lo + 1;
+    return true;
+}
+
+static bool input_reset(const struct droidvm_input *d) {
+    input_write32(d, 0x70, 0);
+    for (unsigned waited = 0; input_read32(d, 0x70); ++waited) {
+        if (waited > 1000) return false;
+        delay(1);
+    }
+    return true;
+}
+
+static bool input_queue(struct droidvm_input *d, unsigned queue, uint16_t size, uint8_t *page) {
+    input_write32(d, 0x30, queue);
+    if (input_read32(d, 0x44) || input_read32(d, 0x34) < size) return false;
+    memset(page, 0, 4096);
+    *(volatile uint16_t *)(page + 1024) = 1;   // VIRTQ_AVAIL_F_NO_INTERRUPT: this driver polls
+    uint64_t physical = ml_static_vtop((vm_offset_t)page);
+    input_barrier();
+    input_write32(d, 0x38, size);
+    input_write64(d, 0x80, physical);
+    input_write64(d, 0x90, physical + 1024);
+    input_write64(d, 0xa0, physical + 2048);
+    input_write32(d, 0x44, 1);
+    return true;
+}
+
+// Brings a recognised device up with every event buffer posted; NULL, or why not.
+static const char *input_start(struct droidvm_input *d) {
+    if (!input_reset(d)) return "reset";
+    input_write32(d, 0x70, 1);
+    input_write32(d, 0x70, 3);
+    input_write32(d, 0x14, 1);
+    if (!(input_read32(d, 0x10) & 1)) return "no VIRTIO_F_VERSION_1";
+    input_write32(d, 0x24, 0);
+    input_write32(d, 0x20, 0);
+    input_write32(d, 0x24, 1);
+    input_write32(d, 0x20, 1);
+    input_write32(d, 0x70, 11);
+    if (!(input_read32(d, 0x70) & 8)) return "features refused";
+    uint8_t *events = droidvm_input_queues[d->index][0], *status = droidvm_input_queues[d->index][1];
+    d->size = DROIDVM_INPUT_BUFFERS;
+    if (!input_queue(d, 0, d->size, events)) return "event queue";
+    if (!input_queue(d, 1, 8, status)) return "status queue";   // crosvm wants both; nothing is ever sent on it
+    struct droidvm_input_desc *descriptors = (struct droidvm_input_desc *)events;
+    volatile uint16_t *available = (volatile uint16_t *)(events + 1024);
+    uint64_t buffers = ml_static_vtop((vm_offset_t)droidvm_input_buffers[d->index]);
+    for (uint16_t i = 0; i < d->size; ++i) {
+        descriptors[i] = (struct droidvm_input_desc){buffers + i * sizeof(struct droidvm_input_event),
+                                                     sizeof(struct droidvm_input_event), 2, 0};
+        available[2 + i] = i;
+    }
+    input_barrier();
+    available[1] = d->size;
+    d->used = 0;
+    input_write32(d, 0x70, 15);
+    if ((input_read32(d, 0x70) & 0x4f) != 15) return "device not ready";
+    input_barrier();
+    input_write32(d, 0x50, 0);
+    return NULL;
+}
+
+// What the device is: a direct multi-touch screen, an absolute pointer with a button, or neither.
+static unsigned input_identify(struct droidvm_input *d) {
+    uint8_t name[48] = {0}, props[16] = {0}, abs[16] = {0}, keys[64] = {0};
+    input_config(d, CFG_ID_NAME, 0, name, sizeof(name) - 1);
+    memcpy(droidvm_input_names[d->index], name, sizeof(name));
+    unsigned nprops = input_config(d, CFG_PROP_BITS, 0, props, sizeof(props));
+    unsigned nabs = input_config(d, CFG_EV_BITS, EV_ABS, abs, sizeof(abs));
+    unsigned nkeys = input_config(d, CFG_EV_BITS, EV_KEY, keys, sizeof(keys));
+    if (input_bit(abs, nabs, ABS_MT_POSITION_X) && input_bit(abs, nabs, ABS_MT_POSITION_Y) &&
+        input_bit(props, nprops, INPUT_PROP_DIRECT) &&
+        input_axis(d, ABS_MT_POSITION_X, &d->min_x, &d->span_x) && input_axis(d, ABS_MT_POSITION_Y, &d->min_y, &d->span_y))
+        return KIND_TOUCH;
+    if (!input_bit(abs, nabs, ABS_MT_POSITION_X) && input_bit(abs, nabs, ABS_X) && input_bit(abs, nabs, ABS_Y) &&
+        (input_bit(keys, nkeys, BTN_LEFT) || input_bit(keys, nkeys, BTN_TOUCH)) &&
+        input_axis(d, ABS_X, &d->min_x, &d->span_x) && input_axis(d, ABS_Y, &d->min_y, &d->span_y))
+        return KIND_POINTER;
+    if (input_bit(keys, nkeys, KEY_A) && input_bit(keys, nkeys, KEY_ENTER)) return KIND_KEYBOARD;
+    if (input_bit(props, nprops, INPUT_PROP_ACCELEROMETER) && input_bit(abs, nabs, ABS_X) && input_bit(abs, nabs, ABS_Y) &&
+        input_bit(abs, nabs, ABS_Z))
+        return KIND_MOTION;
+    return KIND_NONE;
+}
+
+// The device orientation gravity says, as iio-sensor-proxy decides it: an axis wins when gravity leans more than 35 degrees
+// along it out of the plane of the other two (tan^2 35 = 0.49, in integers: no floating point in the kernel), and nothing
+// changes while both lean that far, or neither does (flat on a table). Only directions matter, so the device's units do not.
+static int32_t motion_orientation(int32_t previous, const int32_t accel[3]) {
+    int64_t x = accel[0], y = accel[1], z = accel[2];
+    bool along_x = 100 * x * x > 49 * (y * y + z * z), along_y = 100 * y * y > 49 * (x * x + z * z);
+    if (along_x == along_y) return previous;
+    if (along_x) return x > 0 ? ORIENTATION_LANDSCAPE_RIGHT : ORIENTATION_LANDSCAPE_LEFT;
+    return y > 0 ? ORIENTATION_UPSIDE_DOWN : ORIENTATION_PORTRAIT;
+}
+
+static void motion_publish(const struct droidvm_input *d) {
+    droidvm_motion.seq = droidvm_motion.seq + 1;
+    input_barrier();
+    for (unsigned i = 0; i < 3; ++i) {
+        droidvm_motion.accel[i] = d->motion[i];
+        droidvm_motion.gyro[i] = d->motion[3 + i];
+    }
+    droidvm_motion.orientation = motion_orientation(droidvm_motion.orientation, d->motion);
+    input_barrier();
+    droidvm_motion.seq = droidvm_motion.seq + 1;
+}
+
+// The fingers in the order they were published: device, slot (DROIDVM_INPUT_SLOTS for a pointer) and HID identifier.
+struct droidvm_finger { uint8_t device, slot, id; bool fresh; int32_t x, y; };
+static struct droidvm_finger droidvm_order[DROIDVM_TOUCH_FINGERS];
+static unsigned droidvm_order_count;
+
+static int32_t input_scale(int32_t value, int32_t min, int32_t span, int32_t axis) {
+    int64_t v = (int64_t)(value - min) * axis / span;
+    return v < 0 ? 0 : v >= axis ? axis - 1 : (int32_t)v;
+}
+
+// The digitizer's report count when the finger set was last published.
+static uint32_t droidvm_published_at;
+
+// NativeHidInput reads a published finger set when it is told to (it has no timer for touch): the sink it installs, as with sheng's
+// touch thread (kits/sheng/TouchProbe.cpp). It runs the report on its work loop, from this input thread.
+static void (*droidvm_touch_sink)(void *);
+static void *droidvm_touch_sink_context;
+void native_touch_set_sink(void (*sink)(void *), void *context) {
+    droidvm_touch_sink_context = context;
+    __atomic_store_n(&droidvm_touch_sink, sink, __ATOMIC_RELEASE);
+}
+
+static void touch_publish(const struct droidvm_finger *fingers, unsigned count) {
+    droidvm_published_at = native_touch_hid_reports;
+    uint32_t seq = native_touch_seq & ~1u;
+    native_touch_seq = seq + 1;
+    __asm__ volatile("dmb ish" ::: "memory");
+    for (unsigned i = 0; i < count; ++i) {
+        native_touch_ids[i] = fingers[i].id;
+        native_touch_xs[i] = fingers[i].x;
+        native_touch_ys[i] = fingers[i].y;
+    }
+    native_touch_count = count;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_touch_seq = seq + 2;
+    droidvm_input_published = droidvm_input_published + 1;
+    void (*sink)(void *) = __atomic_load_n(&droidvm_touch_sink, __ATOMIC_ACQUIRE);
+    if (sink) sink(droidvm_touch_sink_context);
+}
+
+// Waits (bounded) until the digitizer has turned the last publication into a report.
+static void touch_wait_report(uint32_t before) {
+    for (unsigned waited = 0; native_touch_hid_reports == before && waited < 40; waited += 2) IOSleep(2);
+}
+
+static bool finger_down(const struct droidvm_finger *f) {
+    const struct droidvm_input *d = &droidvm_inputs[f->device];
+    return f->slot < DROIDVM_INPUT_SLOTS ? d->slots[f->slot].id >= 0 : d->pointer_down;
+}
+
+// After a frame: drop the lifted fingers (each moved to the end first), update the others, append the new ones.
+// A finger coming down near the bottom edge -- the one gravity points at -- starts on it (DROIDVM_TOUCH_BOTTOM_SNAP).
+static void touch_snap(struct droidvm_finger *f) {
+    const int32_t snap_x = DROIDVM_TOUCH_AXIS_X * DROIDVM_TOUCH_BOTTOM_SNAP / 100;
+    const int32_t snap_y = DROIDVM_TOUCH_AXIS_Y * DROIDVM_TOUCH_BOTTOM_SNAP / 100;
+    switch (droidvm_motion.orientation) {
+    case ORIENTATION_UPSIDE_DOWN:
+        if (f->y < snap_y) f->y = 0;
+        break;
+    case ORIENTATION_LANDSCAPE_LEFT:
+        if (f->x < snap_x) f->x = 0;
+        break;
+    case ORIENTATION_LANDSCAPE_RIGHT:
+        if (f->x >= DROIDVM_TOUCH_AXIS_X - snap_x) f->x = DROIDVM_TOUCH_AXIS_X - 1;
+        break;
+    default:
+        if (f->y >= DROIDVM_TOUCH_AXIS_Y - snap_y) f->y = DROIDVM_TOUCH_AXIS_Y - 1;
+        break;
+    }
+}
+
+static void touch_frame(void) {
+    struct droidvm_finger next[DROIDVM_TOUCH_FINGERS];
+    unsigned n = 0;
+    // The digitizer reports only the newest set: a finger that lifts before the set it went down in was reported would
+    // never have touched. A tap's down and up frames often arrive within one poll.
+    bool lifting = false;
+    for (unsigned i = 0; i < droidvm_order_count && !lifting; ++i) lifting = !finger_down(&droidvm_order[i]);
+    if (lifting && native_touch_hid_reports == droidvm_published_at) touch_wait_report(droidvm_published_at);
+    for (;;) {
+        unsigned i = 0;
+        while (i < droidvm_order_count && finger_down(&droidvm_order[i])) ++i;
+        if (i == droidvm_order_count) break;
+        uint32_t before = native_touch_hid_reports;
+        if (i + 1 < droidvm_order_count) {
+            struct droidvm_finger lifted = droidvm_order[i];
+            memmove(&droidvm_order[i], &droidvm_order[i + 1], (droidvm_order_count - i - 1) * sizeof(lifted));
+            droidvm_order[droidvm_order_count - 1] = lifted;
+            touch_publish(droidvm_order, droidvm_order_count);
+            touch_wait_report(before);
+            before = native_touch_hid_reports;
+        }
+        // Shortened on its own, so that a finger appended in this frame cannot take the lifted one's place unseen.
+        touch_publish(droidvm_order, --droidvm_order_count);
+        touch_wait_report(before);
+    }
+    for (unsigned i = 0; i < droidvm_order_count; ++i) next[n++] = droidvm_order[i];
+    for (unsigned k = 0; k < droidvm_input_count; ++k) {
+        const struct droidvm_input *d = &droidvm_inputs[k];
+        for (unsigned s = 0; s <= DROIDVM_INPUT_SLOTS && n < DROIDVM_TOUCH_FINGERS; ++s) {
+            bool down = s < DROIDVM_INPUT_SLOTS ? d->kind == KIND_TOUCH && d->slots[s].id >= 0 : d->kind == KIND_POINTER && d->pointer_down;
+            if (!down) continue;
+            bool known = false;
+            for (unsigned i = 0; i < n && !known; ++i) known = next[i].device == k && next[i].slot == s;
+            if (!known) {
+                // Tracking ids grow with every new contact: successive fingers of one slot get different identifiers.
+                uint8_t id = s < DROIDVM_INPUT_SLOTS ? (uint8_t)(1 + (uint32_t)d->slots[s].id % 120) : 127;
+                next[n++] = (struct droidvm_finger){(uint8_t)k, (uint8_t)s, id, true, 0, 0};
+            }
+        }
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const struct droidvm_input *d = &droidvm_inputs[next[i].device];
+        int32_t x = next[i].slot < DROIDVM_INPUT_SLOTS ? d->slots[next[i].slot].x : d->pointer_x;
+        int32_t y = next[i].slot < DROIDVM_INPUT_SLOTS ? d->slots[next[i].slot].y : d->pointer_y;
+        next[i].x = input_scale(x, d->min_x, d->span_x, DROIDVM_TOUCH_AXIS_X);
+        next[i].y = input_scale(y, d->min_y, d->span_y, DROIDVM_TOUCH_AXIS_Y);
+        if (next[i].fresh) touch_snap(&next[i]);
+        next[i].fresh = false;
+    }
+    memcpy(droidvm_order, next, n * sizeof(next[0]));
+    droidvm_order_count = n;
+    touch_publish(droidvm_order, droidvm_order_count);
+}
+
+// The keyboard: Linux key codes (what the app's virtio keyboard sends) as USB HID keyboard usages, and the eight modifier keys as
+// the boot report's modifier bits. NativeHidInput sends each state as its report 1 when told (native_keyboard_set_sink, from this
+// input thread), as the touch frames.
+static const uint8_t droidvm_key_usages[128] = {
+    [1] = 0x29, [2] = 0x1e, [3] = 0x1f, [4] = 0x20, [5] = 0x21, [6] = 0x22, [7] = 0x23, [8] = 0x24, [9] = 0x25, [10] = 0x26,
+    [11] = 0x27, [12] = 0x2d, [13] = 0x2e, [14] = 0x2a, [15] = 0x2b, [16] = 0x14, [17] = 0x1a, [18] = 0x08, [19] = 0x15,
+    [20] = 0x17, [21] = 0x1c, [22] = 0x18, [23] = 0x0c, [24] = 0x12, [25] = 0x13, [26] = 0x2f, [27] = 0x30, [28] = 0x28,
+    [30] = 0x04, [31] = 0x16, [32] = 0x07, [33] = 0x09, [34] = 0x0a, [35] = 0x0b, [36] = 0x0d, [37] = 0x0e, [38] = 0x0f,
+    [39] = 0x33, [40] = 0x34, [41] = 0x35, [43] = 0x31, [44] = 0x1d, [45] = 0x1b, [46] = 0x06, [47] = 0x19, [48] = 0x05,
+    [49] = 0x11, [50] = 0x10, [51] = 0x36, [52] = 0x37, [53] = 0x38, [55] = 0x55, [57] = 0x2c, [58] = 0x39, [59] = 0x3a,
+    [60] = 0x3b, [61] = 0x3c, [62] = 0x3d, [63] = 0x3e, [64] = 0x3f, [65] = 0x40, [66] = 0x41, [67] = 0x42, [68] = 0x43,
+    [69] = 0x53, [70] = 0x47, [71] = 0x5f, [72] = 0x60, [73] = 0x61, [74] = 0x56, [75] = 0x5c, [76] = 0x5d, [77] = 0x5e,
+    [78] = 0x57, [79] = 0x59, [80] = 0x5a, [81] = 0x5b, [82] = 0x62, [83] = 0x63, [86] = 0x64, [87] = 0x44, [88] = 0x45,
+    [96] = 0x58, [98] = 0x54, [99] = 0x46, [102] = 0x4a, [103] = 0x52, [104] = 0x4b, [105] = 0x50, [106] = 0x4f, [107] = 0x4d,
+    [108] = 0x51, [109] = 0x4e, [110] = 0x49, [111] = 0x4c, [127] = 0x65,
+};
+static uint8_t key_modifier(unsigned code) {
+    switch (code) {
+    case 29: return 0x01; case 42: return 0x02; case 56: return 0x04; case 125: return 0x08;   // left Ctrl, Shift, Alt, Meta
+    case 97: return 0x10; case 54: return 0x20; case 100: return 0x40; case 126: return 0x80;  // right Ctrl, Shift, Alt, Meta
+    default: return 0;
+    }
+}
+static void (*droidvm_keyboard_sink)(void *, const uint8_t *);
+static void *droidvm_keyboard_sink_context;
+void native_keyboard_set_sink(void (*sink)(void *, const uint8_t *), void *context) {
+    droidvm_keyboard_sink_context = context;
+    __atomic_store_n(&droidvm_keyboard_sink, sink, __ATOMIC_RELEASE);
+}
+// A key down or up (auto-repeat is the guest's own, so the device's repeats are not passed on). A seventh key held is dropped.
+static void keyboard_key(struct droidvm_input *d, unsigned code, bool down) {
+    uint8_t bit = key_modifier(code);
+    if (bit) {
+        d->key_modifiers = down ? (uint8_t)(d->key_modifiers | bit) : (uint8_t)(d->key_modifiers & ~bit);
+        d->keys_changed = true;
+        return;
+    }
+    uint8_t usage = code < sizeof(droidvm_key_usages) ? droidvm_key_usages[code] : 0;
+    if (!usage) return;
+    unsigned i = 0;
+    while (i < 6 && d->keys[i] != usage) ++i;
+    if (down && i == 6) {
+        for (i = 0; i < 6 && d->keys[i]; ++i) {}
+        if (i == 6) return;
+        d->keys[i] = usage;
+    } else if (!down && i < 6) {
+        memmove(&d->keys[i], &d->keys[i + 1], 5 - i);
+        d->keys[5] = 0;
+    } else {
+        return;
+    }
+    d->keys_changed = true;
+}
+static void keyboard_publish(struct droidvm_input *d) {
+    void (*sink)(void *, const uint8_t *) = __atomic_load_n(&droidvm_keyboard_sink, __ATOMIC_ACQUIRE);
+    if (!d->keys_changed || !sink) return;
+    uint8_t report[8] = {d->key_modifiers, 0};
+    memcpy(report + 2, d->keys, sizeof(d->keys));
+    d->keys_changed = false;
+    sink(droidvm_keyboard_sink_context, report);
+    droidvm_input_key_reports = droidvm_input_key_reports + 1;
+}
+
+static bool input_event(struct droidvm_input *d, const struct droidvm_input_event *e) {
+    droidvm_input_events = droidvm_input_events + 1;
+    if (e->type == EV_SYN) return e->code == SYN_REPORT;
+    if (d->kind == KIND_TOUCH && e->type == EV_ABS) {
+        if (e->code == ABS_MT_SLOT) d->slot = e->value >= 0 && e->value < DROIDVM_INPUT_SLOTS ? (unsigned)e->value : DROIDVM_INPUT_SLOTS;
+        else if (d->slot < DROIDVM_INPUT_SLOTS) {
+            if (e->code == ABS_MT_TRACKING_ID) d->slots[d->slot].id = e->value < 0 ? -1 : e->value;
+            else if (e->code == ABS_MT_POSITION_X) d->slots[d->slot].x = e->value;
+            else if (e->code == ABS_MT_POSITION_Y) d->slots[d->slot].y = e->value;
+        }
+    } else if (d->kind == KIND_POINTER) {
+        if (e->type == EV_ABS && e->code == ABS_X) d->pointer_x = e->value;
+        else if (e->type == EV_ABS && e->code == ABS_Y) d->pointer_y = e->value;
+        else if (e->type == EV_KEY && (e->code == BTN_LEFT || e->code == BTN_TOUCH)) d->pointer_down = e->value != 0;
+    } else if (d->kind == KIND_KEYBOARD && e->type == EV_KEY && e->value != 2) {
+        keyboard_key(d, e->code, e->value != 0);
+    } else if (d->kind == KIND_MOTION && e->type == EV_ABS && e->code <= ABS_RZ) {
+        d->motion[e->code] = e->value;
+    }
+    return false;
+}
+
+// Takes what the device wrote, frame by frame, and gives the buffers back.
+static void input_poll(struct droidvm_input *d) {
+    uint8_t *page = droidvm_input_queues[d->index][0];
+    volatile uint16_t *available = (volatile uint16_t *)(page + 1024);
+    volatile uint16_t *used = (volatile uint16_t *)(page + 2048);
+    const volatile uint32_t *ring = (const volatile uint32_t *)(page + 2052);
+    unsigned returned = 0;
+    uint16_t head = available[1];
+    while (used[1] != d->used) {
+        input_barrier();
+        uint32_t id = ring[(d->used % d->size) * 2];
+        if (id < d->size) {
+            if (input_event(d, &droidvm_input_buffers[d->index][id])) {
+                droidvm_input_frames = droidvm_input_frames + 1;
+                if (d->kind == KIND_KEYBOARD) keyboard_publish(d);
+                else if (d->kind == KIND_MOTION) motion_publish(d);
+                else touch_frame();
+            }
+            available[2 + (head + returned) % d->size] = (uint16_t)id;
+            ++returned;
+        }
+        d->used++;
+    }
+    if (returned) {
+        input_barrier();
+        available[1] = (uint16_t)(head + returned);
+        input_barrier();
+        input_write32(d, 0x50, 0);
+    }
+    uint32_t interrupts = input_read32(d, 0x60) & 3;
+    if (interrupts) input_write32(d, 0x64, interrupts);
+}
+
+// A window's interrupt, in the primary interrupt context: the line is level, so the status is acknowledged here; the worker
+// reads the queue.
+static void input_interrupt(void *context) {
+    const struct droidvm_input *d = context;
+    uint32_t status = input_read32(d, 0x60) & 3;
+    if (status) input_write32(d, 0x64, status);
+    __atomic_fetch_add(&droidvm_input_irq_counts[0], 1, __ATOMIC_RELAXED);
+    thread_wakeup_prim((event_t)&droidvm_input_irq_counts, FALSE, THREAD_AWAKENED);
+}
+
+// The event queues' VIRTQ_AVAIL_F_NO_INTERRUPT: off while the worker sleeps on the interrupts, on while it polls.
+static void input_interrupts_on(bool on) {
+    for (unsigned k = 0; k < droidvm_input_count; ++k)
+        *(volatile uint16_t *)(droidvm_input_queues[droidvm_inputs[k].index][0] + 1024) = on ? 0 : 1;
+    input_barrier();
+}
+
+static void droidvm_input_worker(void *parameter, wait_result_t result) {
+    (void)parameter; (void)result;
+    const bool interrupts = droidvm_input_count > 0 && droidvm_input_irq_devices == droidvm_input_count;
+    bool on = false;
+    unsigned passes = 0;
+    printf("droidvm input worker: entered, %u devices, %u interrupt(s), %s\n", droidvm_input_count,
+           droidvm_input_irq_devices, interrupts ? "sleeping on them" : "polling");
+    for (;;) {
+        if (interrupts && !on) input_interrupts_on(on = true);
+        // The interrupt count before the look: one taken during it, or after it but before the sleep is armed, makes the
+        // sleep end at once.
+        const uint64_t seen = __atomic_load_n(&droidvm_input_irq_counts[0], __ATOMIC_RELAXED);
+        for (unsigned k = 0; k < droidvm_input_count; ++k) input_poll(&droidvm_inputs[k]);
+        if (droidvm_input_heartbeat && ++passes >= 500) {
+            passes = 0;
+            printf("droidvm input hb: events %lu frames %lu irq %lu wakes %lu guard %lu\n",
+                   (unsigned long)droidvm_input_events, (unsigned long)droidvm_input_frames,
+                   (unsigned long)droidvm_input_irq_counts[0], (unsigned long)droidvm_input_irq_counts[2],
+                   (unsigned long)droidvm_input_irq_counts[3]);
+        }
+        if (!interrupts) {
+            IOSleep(DROIDVM_INPUT_POLL_MS);
+            continue;
+        }
+        uint64_t deadline;
+        clock_interval_to_deadline(DROIDVM_INPUT_GUARD_MS, NSEC_PER_MSEC, &deadline);
+        assert_wait_deadline((event_t)&droidvm_input_irq_counts, THREAD_UNINT, deadline);
+        droidvm_input_irq_counts[1] = droidvm_input_irq_counts[1] + 1;
+        if (__atomic_load_n(&droidvm_input_irq_counts[0], __ATOMIC_RELAXED) != seen) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+        } else if (thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT) {
+            droidvm_input_irq_counts[2] = droidvm_input_irq_counts[2] + 1;
+        }
+    }
+}
+
+static bool droidvm_motion_found;
+
+// Whether the VM has motion sensors. HidInputProbe.cpp publishes the accelerometer and gyroscope HID services (DroidVMMotionHid.inc)
+// only then; it runs after droidvm_input_start, which finds the devices before it returns.
+bool droidvm_motion_present(void) {
+    return droidvm_motion_found;
+}
+
+// Called once from the late board probe (DroidVMStubs.c native_touch_probe).
+void droidvm_input_start(void) {
+    uint32_t enabled = 1;
+    PE_parse_boot_argn("droidvm-input", &enabled, sizeof(enabled));
+    DTEntry armio;
+    const void *value;
+    unsigned int size;
+    uint64_t ranges[3];
+    if (!enabled || SecureDTLookupEntry(NULL, "/arm-io", &armio) != kSuccess ||
+        SecureDTGetProperty(armio, "ranges", &value, &size) != kSuccess || size < sizeof(ranges)) return;
+    memcpy(ranges, value, sizeof(ranges));
+    for (unsigned n = 0; n < DROIDVM_INPUT_DEVICES; ++n) {
+        char path[32];
+        snprintf(path, sizeof(path), "/arm-io/input-%u", n);
+        DTEntry node;
+        uint64_t reg[2];
+        if (SecureDTLookupEntry(NULL, path, &node) != kSuccess) break;
+        droidvm_input_found = droidvm_input_found + 1;
+        if (SecureDTGetProperty(node, "reg", &value, &size) != kSuccess || size != sizeof(reg)) continue;
+        memcpy(reg, value, sizeof(reg));
+        if (reg[0] < ranges[0] || reg[1] < 0x108 || reg[1] > ranges[2] || reg[0] - ranges[0] > ranges[2] - reg[1]) continue;
+        struct droidvm_input *d = &droidvm_inputs[droidvm_input_count];
+        *d = (struct droidvm_input){.index = droidvm_input_count, .slot = 0};
+        for (unsigned s = 0; s < DROIDVM_INPUT_SLOTS; ++s) d->slots[s].id = -1;
+        d->registers = ml_io_map((vm_offset_t)(reg[0] - ranges[0] + ranges[1]), 0x1000);
+        if (!d->registers || input_read32(d, 0x00) != 0x74726976 || input_read32(d, 0x04) != 2 || input_read32(d, 0x08) != 18)
+            continue;
+        d->kind = input_identify(d);
+        droidvm_input_kinds[droidvm_input_count] = d->kind;
+        if (d->kind == KIND_NONE) {
+            // Not used, but not left as the firmware left it either: the UEFI virtio drivers bind every input device,
+            // and a device the guest never touches keeps whatever interrupt state they ended with.
+            (void)input_reset(d);
+            uint32_t interrupts = input_read32(d, 0x60) & 3;
+            if (interrupts) input_write32(d, 0x64, interrupts);
+            continue;
+        }
+        const char *why = input_start(d);
+        if (why) {
+            printf("droidvm input %s (%s): %s\n", path, droidvm_input_names[d->index], why);
+            (void)input_reset(d);
+            droidvm_input_kinds[droidvm_input_count] = KIND_NONE;
+            continue;
+        }
+        printf("droidvm input %s: %s, %s\n", path, droidvm_input_names[d->index], d->kind == KIND_TOUCH ? "touch" :
+               d->kind == KIND_POINTER ? "pointer" : d->kind == KIND_MOTION ? "motion sensors" : "keyboard");
+        if (d->kind == KIND_MOTION) {
+            droidvm_motion_register();
+            droidvm_motion_found = true;
+        }
+        // This board's DarwinBoot does not publish the window's interrupt under the iPadOS name, so the boot argument
+        // stands in for it (crosvm's first --input-mmio window is SPI 11).
+        uint32_t intid = 0;
+        bool have_intid = false;
+        if (SecureDTGetProperty(node, "droidvm,intid", &value, &size) == kSuccess && size == sizeof(uint32_t)) {
+            memcpy(&intid, value, sizeof(intid));
+            have_intid = true;
+        }
+        if (!have_intid) {
+            uint32_t boot_intid = 0;
+            if (PE_parse_boot_argn("droidvm-input-intid", &boot_intid, sizeof(boot_intid)) && boot_intid) {
+                intid = boot_intid;
+                have_intid = true;
+            }
+        }
+        if (have_intid) {
+            int attached = armcpu_spi_attach(intid, false, input_interrupt, d, NULL, NULL);
+            printf("droidvm input %s: intid %u attach %d\n", path, intid, attached);
+            if (attached == 0) droidvm_input_irq_devices = droidvm_input_irq_devices + 1;
+        } else {
+            printf("droidvm input %s: no interrupt, polling\n", path);
+        }
+        droidvm_input_count++;
+    }
+    droidvm_input_started = droidvm_input_count;
+    PE_parse_boot_argn("droidvm-input-hb", (uint32_t *)&droidvm_input_heartbeat, sizeof(droidvm_input_heartbeat));
+    thread_t thread;
+    kern_return_t started = droidvm_input_count ? kernel_thread_start(droidvm_input_worker, NULL, &thread) : KERN_FAILURE;
+    if (started == KERN_SUCCESS) thread_deallocate(thread);
+    printf("droidvm input worker: %u devices, %u interrupt(s), start %d%s\n", droidvm_input_count,
+           droidvm_input_irq_devices, started, droidvm_input_heartbeat ? ", heartbeat" : "");
+}

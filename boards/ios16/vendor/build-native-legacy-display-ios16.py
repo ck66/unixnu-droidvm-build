@@ -278,6 +278,17 @@ _probe_staged=Path(__file__).resolve().parent/'LegacyDisplayProbe-ios16.cpp'
 if _probe_staged.exists() and (ROOT/'kits/droidvm/LegacyDisplayProbe.cpp').exists():
     (ROOT/'kits/droidvm/LegacyDisplayProbe.cpp').write_text(_probe_staged.read_text())
     print('ios16: checkpointed display probe staged')
+# The device repository's input kit polls its event queues every 4 ms and never attaches their interrupt,
+# so a guest that stops scheduling takes no touches and nothing can wake it.  This board's copy attaches
+# the window's SPI (droidvm,intid or the droidvm-input-intid boot argument) and logs the worker.
+for _input_vendor in [Path(__file__).resolve().parent,
+                      ROOT.parents[3]/'self'/'boards'/'ios16'/'vendor' if len(ROOT.parents)>3 else ROOT,
+                      Path.cwd().parent/'self'/'boards'/'ios16'/'vendor']:
+    _input_staged=_input_vendor/'DroidVMVirtioInput-ios16.c'
+    if _input_staged.exists() and (ROOT/'kits/droidvm/DroidVMVirtioInput.c').exists():
+        (ROOT/'kits/droidvm/DroidVMVirtioInput.c').write_text(_input_staged.read_text())
+        print('ios16: input driver with interrupt support staged from %s' % _input_staged)
+        break
 while i<len(args):
     value=args[i]
     if value==r['file']:cmd.append(str(source))
