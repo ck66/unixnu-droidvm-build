@@ -74,6 +74,8 @@ struct droidvm_input {
     uint16_t size, used;
     int32_t min_x, span_x, min_y, span_y;
     unsigned slot;
+    uint32_t intid;                    // the window's GIC intid, 0 when none
+    bool interrupt_attached;           // attached from the board probe or, later, from the worker
     struct { int32_t id, x, y; } slots[DROIDVM_INPUT_SLOTS];   // id -1: no finger
     int32_t pointer_x, pointer_y;
     bool pointer_down;
@@ -520,12 +522,29 @@ static void input_interrupts_on(bool on) {
 
 static void droidvm_input_worker(void *parameter, wait_result_t result) {
     (void)parameter; (void)result;
-    const bool interrupts = droidvm_input_count > 0 && droidvm_input_irq_devices == droidvm_input_count;
+    bool interrupts = droidvm_input_count > 0 && droidvm_input_irq_devices == droidvm_input_count;
     bool on = false;
-    unsigned passes = 0;
+    unsigned passes = 0, retries = 0;
     printf("droidvm input worker: entered, %u devices, %u interrupt(s), %s\n", droidvm_input_count,
            droidvm_input_irq_devices, interrupts ? "sleeping on them" : "polling");
     for (;;) {
+        // The board probe runs before ArmCpu publishes its GIC, so an attach there answers kIOReturnNotReady. Retry from
+        // here (ArmCpu's start has long finished by the time this thread runs) about once a second until every window has
+        // one; the loop then switches itself from polling to sleeping on the interrupts.
+        if (droidvm_input_irq_devices < droidvm_input_count && ++retries >= 250) {
+            retries = 0;
+            for (unsigned k = 0; k < droidvm_input_count; ++k) {
+                struct droidvm_input *d = &droidvm_inputs[k];
+                if (!d->intid || d->interrupt_attached) continue;
+                int attached = armcpu_spi_attach(d->intid, false, input_interrupt, d, NULL, NULL);
+                if (attached == 0) {
+                    d->interrupt_attached = true;
+                    droidvm_input_irq_devices = droidvm_input_irq_devices + 1;
+                }
+                printf("droidvm input %u: intid %u attach %d (retry)\n", k, d->intid, attached);
+            }
+            interrupts = droidvm_input_count > 0 && droidvm_input_irq_devices == droidvm_input_count;
+        }
         if (interrupts && !on) input_interrupts_on(on = true);
         // The interrupt count before the look: one taken during it, or after it but before the sleep is armed, makes the
         // sleep end at once.
@@ -628,9 +647,13 @@ void droidvm_input_start(void) {
             }
         }
         if (have_intid) {
+            d->intid = intid;
             int attached = armcpu_spi_attach(intid, false, input_interrupt, d, NULL, NULL);
             printf("droidvm input %s: intid %u attach %d\n", path, intid, attached);
-            if (attached == 0) droidvm_input_irq_devices = droidvm_input_irq_devices + 1;
+            if (attached == 0) {
+                d->interrupt_attached = true;
+                droidvm_input_irq_devices = droidvm_input_irq_devices + 1;
+            }
         } else {
             printf("droidvm input %s: no interrupt, polling\n", path);
         }

@@ -1,0 +1,1 @@
+k210: retry the virtio-input interrupt attach from the worker, after ArmCpu publishes the GIC
