@@ -105,6 +105,8 @@ extern void droidvm_motion_register(void);
 
 extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
+// NativeLegacyDisplay: announce the touch as a user activity to the power tree (see its definition).
+extern void native_user_activity(void);
 
 extern void native_buttons_poll(void);
 
@@ -300,6 +302,9 @@ static void touch_publish(const struct droidvm_finger *fingers, unsigned count) 
     droidvm_input_published = droidvm_input_published + 1;
     void (*sink)(void *) = __atomic_load_n(&droidvm_touch_sink, __ATOMIC_ACQUIRE);
     if (sink) sink(droidvm_touch_sink_context);
+    // A published finger set is the only "the user did something" the guest ever sees: the panel blanks
+    // seconds after a wake without it, because the idle timer behind the lock screen never restarts.
+    if (count) native_user_activity();
 }
 
 // Waits (bounded) until the digitizer has turned the last publication into a report.

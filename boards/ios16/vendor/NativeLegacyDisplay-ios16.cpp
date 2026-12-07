@@ -357,6 +357,11 @@ public:
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
 bool NativeLegacyClient::inFamily=false;
+// Set once the display service is up in the PM tree. An injected finger set has to be announced as a user
+// activity: the lock screen's idle timer is driven by the power tree, so without this the guest believes
+// nobody has touched it since boot and blanks the panel again as soon as it is woken.
+static void *gActivityService = nullptr;
+
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -562,7 +567,7 @@ public:
         };
         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
     }
-    void free() override {IOLog("ios16: drv: free\n");stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
+    void free() override {IOLog("ios16: drv: free\n");stopVsync();gActivityService=nullptr;if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
     void stop(IOService *provider) override {
         IOLog("ios16: drv: stop enter provider=%p\n",(void *)provider);
         stopVsync();
@@ -570,7 +575,7 @@ public:
         directToBoot();latchRequest=nullptr;pendingSlot=-1;
         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
         directOn=false;
-        if(logicalPM){PMstop();logicalPM=false;}
+        gActivityService=nullptr;if(logicalPM){PMstop();logicalPM=false;}
         primary=false;
         IOLog("ios16: drv: stop family\n");
         IOMobileFramebufferLegacy::stop(provider);
@@ -695,6 +700,7 @@ out:
         IOReturn status=registerPowerDriver(this,states,2);native_legacy_pm_observed(1,status,0);
         if(status==kIOReturnSuccess){status=changePowerStateToPriv(1);native_legacy_pm_observed(2,status,1);}
         if(status!=kIOReturnSuccess){PMstop();logicalPM=false;IOMobileFramebufferLegacy::stop(provider);return false;}
+        gActivityService=this;
         return true;
     }
     IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
@@ -1295,3 +1301,10 @@ extern "C" IOService *native_legacy_display_allocate_late(void) {
     return buildDisplay("late",meta);
 }
 extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
+// Called from the input driver on every published finger set: tell the power tree the guest was touched, so
+// the lock screen's idle timer restarts instead of expiring once and staying expired for the whole session.
+extern "C" void native_user_activity(void) {
+    void *service=__atomic_load_n(&gActivityService,__ATOMIC_RELAXED);
+    if(!service)return;
+    static_cast<NativeLegacyDisplay *>(service)->activityTickle(kIOPMSuperclassPolicy1,0);
+}

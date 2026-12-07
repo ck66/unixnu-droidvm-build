@@ -1,0 +1,1 @@
+k212: announce an injected touch as a user activity (activityTickle) so the lock screen idle timer restarts
