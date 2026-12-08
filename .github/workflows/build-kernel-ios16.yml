@@ -197,17 +197,17 @@ jobs:
           # pinned to the 21H461 kernelcache: 358 legacy slots and fixed addresses; ours is the
           # same class with 338 and different addresses).
           cp ../self/boards/ios16/vendor/build-native-legacy-display-ios16.py "out/$BOARD/tree/scripts/"
-          cp ../self/boards/ios16/vendor/ios16-display-abi.json "out/$BOARD/tree/scripts/"
+          cp ../self/boards/ios16/vendor/ios16-display-abi-20F66.json "out/$BOARD/tree/scripts/"
           # The HID stage's published builder is pinned to the iOS 17 kernelcache; this board's
           # copy binds the owned driver to the 20H392 original IOHIDDevice instead (207 slots,
           # 0xd0, plain arm64 addresses recovered from this board's prelinked kernel).
           cp ../self/boards/ios16/vendor/build-hid-input-ios16.py "out/$BOARD/tree/scripts/"
-          cp ../self/boards/ios16/vendor/hid-device-20H392.json "out/$BOARD/tree/scripts/"
+          cp ../self/boards/ios16/vendor/hid-device-20F66.json "out/$BOARD/tree/scripts/"
           # The event service's own ABI record (IOHIDEventService 218 slots,
           # IOHIDEventDriver 219, dispatchEvent 198) and the staged HID driver that
           # brings the kernel IOHIDEventDriver up on its private IOHIDInterface.
           cp ../self/boards/ios16/vendor/build-hid-event-ios16.py "out/$BOARD/tree/scripts/"
-          cp ../self/boards/ios16/vendor/hid-event-20H392.json "out/$BOARD/tree/scripts/"
+          cp ../self/boards/ios16/vendor/hid-event-20F66.json "out/$BOARD/tree/scripts/"
           cp ../self/boards/ios16/vendor/NativeHidInput-ios16.cpp "out/$BOARD/tree/scripts/"
           cp ../self/boards/ios16/vendor/LegacyDisplayProbe-ios16.cpp "out/$BOARD/tree/scripts/"
           cp ../self/boards/ios16/vendor/NativeLegacyDisplay-ios16.cpp "out/$BOARD/tree/scripts/"

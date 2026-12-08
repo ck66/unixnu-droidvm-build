@@ -122,6 +122,9 @@ for i in range(168,338):
     # disassembled and compared with the 20H392 method at the same index (byte-equal modulo
     # adrp/bl/b/b.cond/tbz/cbz relocations).  Slots whose 21H461 name is contradicted by the body are
     # NOT named any more and fall through to opaque<i> (see the notes on 249 and 301).
+    # Ownership boundary: the chain is IOService(168) -> IOMobileFramebuffer(252) -> Legacy(338)
+    # (base_vptr 0x5decd70 and service_vptr 0x5ded600 both have 252 entries), so 184/188/212/242/243/249
+    # are the PARENT class's slots and are overridden here, not owned; only i>=252 is Legacy's own.
     if i==184:header+=' virtual bool isMainDisplay();\n'                             # body: reads a byte field, returns bit 0; identical to 20H392
     elif i==188:header+=' virtual IOReturn getDotPitch(uint32_t *);\n'               # body: property lookup on [this+0x13e8]; identical to 20H392
     elif i==212:header+=' virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;\n'  # pure (abstract_slots)
