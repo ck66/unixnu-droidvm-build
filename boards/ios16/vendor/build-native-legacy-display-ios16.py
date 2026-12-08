@@ -547,6 +547,7 @@ void native_touch_probe() { droidvm_input_start(); }
 static void (*native_buttons_sink)(void *, uint32_t);
 static void *native_buttons_sink_context;
 volatile uint32_t native_buttons_mask;
+extern void native_user_activity(void);
 void native_buttons_set_sink(void (*)(void *, uint32_t), void *) __attribute__((weak));
 void native_buttons_set_sink(void (*sink)(void *, uint32_t), void *context) {
     native_buttons_sink_context = context;
@@ -557,6 +558,9 @@ void native_buttons_poll(void) {
     uint32_t now = __atomic_load_n(&native_buttons_mask, __ATOMIC_RELAXED);
     if (now == last) return;
     last = now;
+    // A Power press is the user waking the device: the idle timer behind the lock screen only restarts
+    // when the power tree hears about it, and without that a wake is re-blanked in seconds.
+    native_user_activity();
     void (*sink)(void *, uint32_t) = __atomic_load_n(&native_buttons_sink, __ATOMIC_ACQUIRE);
     if (sink) sink(native_buttons_sink_context, now);
 }

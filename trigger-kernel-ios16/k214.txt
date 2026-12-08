@@ -1,0 +1,1 @@
+k214: a Power press counts as user activity too, so the lock screen stays up after a wake
