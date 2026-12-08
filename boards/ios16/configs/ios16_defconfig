@@ -44,12 +44,11 @@ CONFIG_XNU_NATIVE_ADRENO=n
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 # CPU-rendered desktop: the GOP framebuffer backend publishes an IOFramebuffer, which is what
 # backboardd attaches to. Without it SpringBoard has no display server and exits on start.
-#
-# ROUND 1 of the 20F66 rebuild: off. The archive that implements this audits the original
-# IOMobileGraphicsFamily against a prelinked reference candidate built WITHOUT it, and 20F66
-# has no such candidate yet -- producing one is what round 1 is for. Round 2 turns this back
-# on and points the workflow's DISPLAY_REF_RUN at round 1's artifact.
-CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+# ROUND 2: the display backend is back on. Round 1 (run 48080441641) produced the prelinked
+# reference candidate this archive audits against, and the workflow's DISPLAY_REF_RUN points
+# at that artifact. The ABI the archive binds is re-derived for 20F66 (abi/*-20F66.json):
+# legacy vtable 0x5def260, 338 slots, C2 0x4c0dbbc, class size 0x1660.
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
 CONFIG_XNU_ARMVIRT_PLATFORM=n
 
 # Offline owner / SystemOS chain.  Without it launchd stops at the Image4 ignition query

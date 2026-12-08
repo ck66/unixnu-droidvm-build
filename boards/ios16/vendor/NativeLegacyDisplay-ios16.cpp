@@ -397,7 +397,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         return mode==2?NGP_RGBA16F_ENCODED:NGP_RGBA16F_LINEAR;
     }
     // The refresh tick runs on the family's work loop, the loop of the command gate that registers and removes the vsync clients, so the
-    // client queue (kLegacyVsyncClients) never changes while the sender walks it.
+    // client list is stable while the sender walks it (20F66: the list is the TAILQ at +0x1578/+0x1580, see vsyncWanted below).
     IOTimerEventSource *vsyncTimer=nullptr;
     uint64_t vsyncInterval=0,vsyncNext=0;
     unsigned vsyncHz=0;
@@ -490,9 +490,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         flip(kBootIova,kBootStride);directBoot=true;shownSlot=-1;
         native_legacy_direct[8]=native_legacy_direct[8]+1;
     }
-    bool vsyncWanted() const {
-        const void *head=nullptr;memcpy(&head,reinterpret_cast<const unsigned char *>(this)+kLegacyVsyncClients,sizeof(head));return head;
-    }
+    // 20F66: the 21H461 client-queue offset (5592/0x15D8) does not exist in this class -- an exhaustive immediate
+    // scan of the 20F66 image finds no access to +0x15D8 (the real client list is a TAILQ at +0x1578/+0x1580 with a
+    // 32-bit counter at +0x1588).  Reading it would only ever yield zero, so ask our own tick instead: notify
+    // whenever the timer this driver armed is running.
+    bool vsyncWanted() const {return vsyncArmed;}
     // Selector 72's registration of a vsync client ends in kickSwapQueue (slot 290), which arms the tick; the tick stops by itself once
     // the last client is removed.
     void armVsync() {
@@ -1164,10 +1166,10 @@ out:
         native_legacy_client_observed(kIOReturnSuccess,base);
         return kIOReturnSuccess;
     }
-    // iOS 16 board: the generated header's installBootDimensions writes the 21H461 field offsets
-    // (+5808/+5812) into an object that is 6664 bytes here, and the original getter reads its own
-    // layout, so the pair came back 0x0.  Keep the mode in this subclass instead: the two are only
-    // ever used together (startHardware stores, the family and the clients read).
+    // iOS 16 board: the 21H461 installer wrote the field offsets (+5808/+5812) of a larger object; the 20F66 class
+    // is 0x1660 bytes and the original slot-249 body is a stub returning 7, so the dimensions live in this subclass
+    // instead (startHardware stores them, the family and the clients read them back through the owned slot).
+    // The generated header no longer carries an installer at all (20F66 change list, item 4).
     uint32_t bootWidth=0,bootHeight=0;
     void installBootDimensions(uint32_t width,uint32_t height) {bootWidth=width;bootHeight=height;gDisplayWidth=width;gDisplayHeight=height;}
     void getDisplayDimensions(uint32_t *width,uint32_t *height) override {
@@ -1269,6 +1271,12 @@ static void adoptFamilyIdentity(IOService *object,const OSMetaClass *family) {
           (void *)mine,(const char *)myName,(void *)mySuper,(void *)family,
           (const char *)realName,patched,(void *)match);
 }
+// The original class constructor, bound from the fixture's legacy_C2 by build-native-legacy-display-ios16.py
+// (20F66: 0xfffffff004c0dbbc, the function that stores legacy_vptr 0x5def260 into [x0]).  It is called by symbol,
+// never by a literal, so the generator's prologue check (sub sp,#0x30 / stp / add x29 and the stored address
+// point) stands between us and a wrong address: entering 0x4c0bbbc here would start mid-function, write
+// uninitialised x4..x7 into our stack frame and then continue with garbage arguments.
+extern "C" void __ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass(void *,const OSMetaClass *);
 static IOService *buildDisplay(const char *why,const OSMetaClass *meta) {
     // Our overrides' vtable, taken from a throwaway instance: the class's vtable symbol is local to
     // its own object file, and getMetaClass() is a per-class static, so the published object has to
@@ -1279,10 +1287,9 @@ static IOService *buildDisplay(const char *why,const OSMetaClass *meta) {
         if(sample){overrides=*(void **)sample;sample->release();}
     }
     if(!overrides){IOLog("ios16: alloc(%s): no overrides table\n",why);return nullptr;}
-    typedef void (*Ctor)(void *,const OSMetaClass *);
     void *memory=IOMalloc(sizeof(NativeLegacyDisplay));
     if(!memory){IOLog("ios16: alloc(%s): out of memory\n",why);return nullptr;}
-    ((Ctor)0xfffffff004c0bbbc)(memory,meta);
+    __ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass(memory,meta);
     *(void **)memory=overrides;
     IOLog("ios16: alloc(%s): real metaclass %p vtable %p object %p\n",why,(void *)meta,overrides,memory);
     IOService *object=(IOService *)memory;

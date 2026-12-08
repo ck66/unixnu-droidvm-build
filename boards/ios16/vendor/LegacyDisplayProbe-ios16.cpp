@@ -452,6 +452,10 @@ static void interpose(IOUserClient *client,int pid) {
     *reinterpret_cast<uintptr_t **>(client)=copy;
 }
 // The display object's state words the original wait selector tests (offsets 5832..5864, as dwords), for the log.
+// NOTE (20F66): +0x16B0 does not exist in this class -- the measured instance size is 0x1660 and the state setter
+// writes requested/powered at +0x1474/+0x1478.  This window is a 21H461-only debug offset, so on 20F66 it reads
+// NativeLegacyDisplay's own members (or uninitialised tail), not the original size fields; a run of zeros here is
+// expected and must not be read as "the field exists and is zero".
 extern "C" unsigned native_legacy_state_words(char *out,unsigned cap) {
     out[0]=0;
     const unsigned char *object=reinterpret_cast<const unsigned char *>(native_legacy_object);

@@ -137,7 +137,7 @@ jobs:
           tail -14 UniXNU-droidvm/feeds.toml
       - name: Seed the display audit reference
         env:
-          DISPLAY_REF_RUN: "45924742593"
+          DISPLAY_REF_RUN: "48080441641"
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

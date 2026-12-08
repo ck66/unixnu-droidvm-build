@@ -30,6 +30,10 @@ def require(v,why):
     # Report but keep going, so the generator runs against this board's ABI and the first
     # real breakage (compile or link) is what we fix.
     if not v:print('SKIP(not this board): '+str(why))
+def require16(v,why):
+    # Hard assertion for values measured in THIS image (20F66).  Unlike require() it stops the build:
+    # these encode the ABI the owned source dereferences, so a drift has to be re-measured, not skipped.
+    if not v:raise SystemExit('20F66 ABI check failed: '+str(why))
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 prelink=ROOT/'build/xnu-prelink';prelink.mkdir(parents=True,exist_ok=True)
 for suffix in ('.macho','.json'):
@@ -43,7 +47,7 @@ for suffix in ('.macho','.json'):
 # derived from that kernel (boards/ios16/vendor/ios16-display-abi.json) and replaces the
 # audit; nothing else about the generator changes.
 abi=ROOT/'build/display-analysis/mobile-graphics-legacy-abi.json'
-STAGED=Path(__file__).resolve().parent/'ios16-display-abi.json'
+STAGED=Path(__file__).resolve().parent/'ios16-display-abi-20F66.json'   # 16.5 (20F66) fixture; the 20H392 one is ios16-display-abi.json
 if not STAGED.exists():
     raise SystemExit('missing %s' % STAGED)
 abi.parent.mkdir(parents=True,exist_ok=True)
@@ -62,12 +66,14 @@ header='''// SPDX-License-Identifier: BSD-2-Clause-Patent
 struct OriginalLegacySwapRequest;
 // Original state request (skip/requested and skip/powered word pairs, then the changed flag) taken by the state setter.
 struct OriginalLegacyStateRequest {uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];};
-// Original field offsets: vsync client queue in the display; rectangles, layer masks (updated, disabled, background),
-// options, dimensions and surfaces in a swap request.
-static constexpr unsigned kLegacyVsyncClients=5592;
-// iOS 16 original slot-296 verifier (0xfffffff004c214a0) reads: masks +0x318, geometry +0x320,
-// options +0x32c, four surface pointers at +0x888, rectangles at +0x11 and +0x51.  The iOS 17
-// offsets this table came from put the surfaces at +0xa40, which iOS 16 never fills.
+// Original field offsets: rectangles, layer masks (updated, disabled, background), options, dimensions and
+// surfaces in a swap request.  The vsync client queue constant (5592/0x15D8) was removed: it is a 21H461
+// value and no instruction in the 20F66 or 20H392 kernel touches +0x15D8 (exhaustive imm scan).  This
+// class keeps a single TAILQ at +0x1578/+0x1580 plus a 32-bit counter at +0x1588; the driver decides
+// whether to notify from its own timer state instead of reading a field that does not exist.
+// iOS 16 original slot-296 verifier (0xfffffff004c234a0 in this image; 0x4c214a0 is the 20H392 twin) reads:
+// masks +0x318, geometry +0x320, options +0x32c, four surface pointers at +0x888, rectangles at +0x11 and +0x51.
+// The 21H461 offsets this table came from put the surfaces at +0xa40, which iOS 16 never fills.
 static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=792,kRequestOptions=812,kRequestDims=800,kRequestSurfaces=2184;
 // Backend leaves: pure original slots the owned backend implements only as guards. Slot 345 is not one here: the backend
 // implements cancelSwapsAfterTimeout (NATIVE_LEGACY_CANCEL_SWAPS) instead of panicking when a swap misses 5 s.
@@ -75,14 +81,8 @@ static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=792,kR
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
 class IOMobileFramebufferLegacy : public IOService {
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
- unsigned char originalPrivate[0x18a0-sizeof(IOService)];
+ unsigned char originalPrivate[0x1660-sizeof(IOService)];
 public:
- // Both fields are qualified by the complete original slot-249 getter.
- // This modifies this object's own mode state, never a vtable or executable.
- void installBootDimensions(uint32_t width,uint32_t height) {
-  *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5808)=width;
-  *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5812)=height;
- }
  // iOS 16 original queue fields, from the family's own code in __PLK_TEXT_EXEC, not from the iPadOS 27 board:
  // selector 5's commit action (0x4c16d94) enqueues the request through 0x4c1e738 into the tail queue whose head is
  // this+0x1310 and last-pointer this+0x1318; a request's list node is next +0x968 and previous-link +0x970.
@@ -118,29 +118,37 @@ public:
  IOReturn setPowerState(unsigned long,IOService *) override;
 '''
 for i in range(168,338):
-    if i==184:header+=' virtual bool isMainDisplay();\n'
-    elif i==188:header+=' virtual IOReturn getDotPitch(uint32_t *);\n'
-    elif i==212:header+=' virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;\n'
-    elif i==249:header+=' virtual void getDisplayDimensions(uint32_t *,uint32_t *);\n'
-    elif i==290:header+=' virtual void kickSwapQueue();\n'
-    elif i==282:header+=' virtual bool verifySwap(const OriginalLegacySwapRequest *);\n'
-    elif i==296:header+=' virtual bool validateSwap(const OriginalLegacySwapRequest *);\n'
-    elif i==295:header+=' virtual void completeCurrentSwap();\n'
-    elif i==321:header+=' virtual IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0;\n'
-    elif i==288:header+=' virtual bool startHardware();\n'
-    elif i==301:header+=' virtual bool getRefreshAttributes(uint64_t *,bool);\n'
-    # swap_wait_gated calls it when a swap has not completed in 5 s ("CommandWake didn't happen even after 5 seconds ... cancelling
-    # swaps"), logs its result and then cancels the family's own queue (slot 346): the platform's half of the cancel.
-    elif i==329:header+=' virtual bool cancelSwapsAfterTimeout()=0;\n'
-    # iOS 16 board: slot 354 does not exist in this class (338 entries) and the state setter's
-    # real slot was not identified; the caller below is parked instead of guessing.
+    # The names below were re-qualified on the 20F66 image: each slot's first 16 instructions were
+    # disassembled and compared with the 20H392 method at the same index (byte-equal modulo
+    # adrp/bl/b/b.cond/tbz/cbz relocations).  Slots whose 21H461 name is contradicted by the body are
+    # NOT named any more and fall through to opaque<i> (see the notes on 249 and 301).
+    if i==184:header+=' virtual bool isMainDisplay();\n'                             # body: reads a byte field, returns bit 0; identical to 20H392
+    elif i==188:header+=' virtual IOReturn getDotPitch(uint32_t *);\n'               # body: property lookup on [this+0x13e8]; identical to 20H392
+    elif i==212:header+=' virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;\n'  # pure (abstract_slots)
+    # 249 is NOT getDisplayDimensions on this class: methods[249]=0x4c26844 is `sub sp,#0x10; str x0; movz w0,#7; ret`
+    # (returns 7) in both 20F66 and 20H392.  The 21H461 name is dropped; the slot stays opaque and only carries the
+    # owned override's signature (the driver's own getDisplayDimensions body is renamed opaque249 in the staged source).
+    elif i==249:header+=' virtual void opaque249(uint32_t *,uint32_t *);  // 16.5: original body returns 7, not a size getter\n'
+    elif i==282:header+=' virtual bool verifySwap(const OriginalLegacySwapRequest *);\n'  # body returns false: the base verifier, matches the driver note
+    elif i==288:header+=' virtual bool startHardware();\n'                           # body returns false: the base hook
+    elif i==290:header+=' virtual void kickSwapQueue();\n'                           # empty body: the base hook the driver calls
+    elif i==295:header+=' virtual void completeCurrentSwap();\n'                     # body verified: reads this+0x1310/+0x968/+0x54a
+    elif i==296:header+=' virtual bool validateSwap(const OriginalLegacySwapRequest *);\n'  # body verified: reads +0x318/+0x320/+0x32c/+0x888/+0x11/+0x51
+    elif i==321:header+=' virtual IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0;\n'  # pure (abstract_slots)
+    # 301 is a stub returning 0 (writes nothing through its pointer); the six-refresh-word builder that carries
+    # 0x04444444 lives at slot 287 (0x4c254b4, `movz x8,#0x4444; movk x8,#0x4444,lsl#16` at +0x24).  The 21H461 name
+    # is dropped; the slot stays opaque and only carries the owned override's signature (renamed opaque301 below).
+    elif i==301:header+=' virtual bool opaque301(uint64_t *,bool);  // 16.5: original body returns 0, not the refresh builder\n'
+    elif i==329:header+=' virtual bool cancelSwapsAfterTimeout()=0;\n'               # pure (abstract_slots)
+    # 336 is the original power/state setter (16.5 0x4c1e1d8): request+0x04 -> this+0x1474, request+0x0C -> this+0x1478.
+    elif i==336:header+=' virtual IOReturn applyStateRequest(const OriginalLegacyStateRequest *,bool);\n'
     # iOS 16 board: the tree's backend implements the abstract leaves of the 21H461 layout, and
     # this board's slots differ, so the leaves it does not cover are made concrete here with a
     # parking body instead of staying pure.  A leaf that is actually reached reports itself and
     # stalls that call path, which is visible in the boot log rather than a compile error.
     elif i in pure:header+=f' virtual __attribute__((noreturn)) void opaque{i}() {{for(;;){{}}}}\n'
     else:header+=f' virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque{i}();\n'
-header+='};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)==0x18a0,"Actual original instance extent");\n'
+header+='};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)==0x1660,"Original class instance size, measured from the 20F66/20H392 OSMetaClass registration");\n'
 (OUT/'OriginalLegacyFramebufferABI.h').write_text(header)
 # iOS 16 board: compile this board's checkpointed driver in place, so the log says which check
 # inside start()/startDisplay() refuses (the probe reached attach and the display then detached).
@@ -160,11 +168,17 @@ if _src.exists():
     for _old,_new in sorted(_IOS16_ABSTRACT.items()):
         if 'opaque%d' % _old in _t:
             _t=_t.replace('opaque%d' % _old,'opaque%d' % _new); _n+=1
+    # 16.5: slot 249 is a stub returning 7 and slot 301 a stub returning 0, so the 21H461 names are gone from the
+    # generated header.  The owned overrides keep their bodies but must bind to the opaque slot names (so the
+    # signatures stay compatible, the opaque declaration carries the same parameter list).
+    _r=0
+    for _old,_new in (('getDisplayDimensions','opaque249'),('getRefreshAttributes','opaque301')):
+        if _old in _t: _t=_t.replace(_old,_new); _r+=1
+    print('ios16 slot-name demotions applied: %d of 2' % _r)
     _src.write_text(_t)
     print('ios16 abstract-leaf rename: %d of 8 applied' % _n)
-    if 'applyStateRequest(&request,false);' in _t:
-        _t=_t.replace('applyStateRequest(&request,false);','(void)request; /* state setter slot undetermined on this class */')
-        _src.write_text(_t); print('ios16: parked announcePoweredByFirmware (slot undetermined)')
+    # The state setter is slot 336 on this class (16.5 0x4c1e1d8), not the 21H461 slot 354: the call below
+    # is kept and bound through the generated header (request+0x04 -> this+0x1474, request+0x0C -> this+0x1478).
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeLegacyDisplay'],text=True),end='')
 obj=OUT/'NativeLegacyDisplay.o';raw=obj.read_bytes();image=macho(raw)
 st=next(p for c,p,_ in image['commands'] if c==2);sy,count,strings,_=struct.unpack_from('<4I',raw,st+8);symbols=[]
@@ -191,23 +205,28 @@ def read(va,n):
     at=backed_offset(old_image['segments'],va,n,len(old));return old[at:at+n]
 # iOS 16 board: the addresses in this kernel's __LINKINFO are the *reference plan's*, not this
 # image's.  The legacy constructor they name (0x57865cc) is a zero page here -- calling it is what
-# froze the boot at "allocating" -- while the real constructor sits at 0x4c0bbbc (prologue
+# froze the boot at "allocating" -- while the real constructor sits at 0x4c0dbbc (prologue
 # sub sp,sp,#0x30 / stp x29,x30, and it stores the legacy vptr).  The destructor, the vsync sender
 # and setDisplayRefreshProperties are stale the same way, so they are left to the weak stand-ins in
 # the board stub instead of being pointed at zero pages.
-bindings={'__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass':0xfffffff004c0bbbc,
-          '__ZN25IOMobileFramebufferLegacy10gMetaClassE':0xfffffff006b35940,
+# 20F66 values: legacy_C2 0x4c0dbbc = 20H392 0x4c0bbbc + 0x2000 (the function that stores the fixture's
+# legacy_vptr 0x5def260 into [x0]).  The address comes from the fixture, not from a literal: 0x4c0bbbc is
+# MID-FUNCTION on this image (real entry 0x4c0bbb4, add x29,sp,#0x60 at +8), and entering there would run
+# without its sub sp,#0x70 / stp prologue.  gMetaClass is the metaclass OBJECT at vptr-32 = 0x6a40540
+# (the 20H392 script's 0x6b35940 has no code reference in either image).
+bindings={'__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass':int(audit['legacy_C2'],16),
+          '__ZN25IOMobileFramebufferLegacy10gMetaClassE':0xfffffff006a40540,
           '__ZTV25IOMobileFramebufferLegacy':int(audit['legacy_vptr'],16)-16}
 owned=[];native=[]
 for i,name in enumerate(compiled):
     expected=int(methods[i]['address'],16)
     if name.startswith(('__ZN19NativeLegacyDisplay','__ZNK19NativeLegacyDisplay')):
-        owned.append(i);require(i in (0,1,7,14,84,86,87,141,155,184,188,288,290,296,301) or i in pure,'Only qualified own methods and guarded leaves override')
+        owned.append(i);require(i in (0,1,7,14,84,86,87,141,155,184,188,249,288,290,296,301) or i in pure,'Only qualified own methods and guarded leaves override')
     elif '25IOMobileFramebufferLegacy' in name:
         require(i not in pure,'No unresolved original abstract backend target');bindings[name]=expected
     else:
         require(i<168 and names.get(name)==expected,'Actual inherited native base symbol '+str(i));native.append(i)
-require(owned==sorted([0,1,7,14,84,86,87,141,155,184,188,288,290,296,301]+pure),'Exact owned method set')
+require(owned==sorted([0,1,7,14,84,86,87,141,155,184,188,249,288,290,296,301]+pure),'Exact owned method set')
 undefined={n for n,_,k in symbols if k==1 and 'IOMobileFramebufferLegacy' in n}
 require(undefined==set(bindings),'All and only actual original-class imports qualified')
 # iOS 16 board: the surface getters are NOT bound to the 21H461 reference kernel's
@@ -219,49 +238,62 @@ require(undefined==set(bindings),'All and only actual original-class imports qua
 # kext's IOSurface::initWithProperties (width +0x90, height +0x94, bytesPerRow +0x98,
 # pixelFormat +0xa4, allocationSize +0xac, planeCount +0xb0, descriptor +0x38 — the
 # kext's own prepare path hands [surface+0x38] to IOMemoryDescriptor::setContext).
-# The original display-refresh notification sender (self, timestamp, continuous host time, frame interval): it sends the six-word
-# vsync message (type 5) to every client entry queued at +5592, the tail queue that selector 72's registration (slot 208) fills at
-# +5512 + type*16. The platform subclass that normally calls it on each panel vblank is not part of this port.
-require(read(0xfffffff005796720,16)==bytes.fromhex('ff0302d1fd7b07a9fdc30191a0831ff8') and
-        read(0xfffffff005796830,4)==bytes.fromhex('08ed4af9') and
-        read(0xfffffff00579685c,16)==bytes.fromhex('e2230091c3008052240080521684ff97') and
-        read(0xfffffff005795fbc,4)==bytes.fromhex('0ab182d2'),
-        'Original vsync sender, its +5592 queue and six-word drop-allowed async send')
-# ios16: the vsync sender's reference address is a zero page here; the stub answers instead.
+# The original display-refresh notification sender (self, timestamp, continuous host time, frame interval) and
+# setDisplayRefreshProperties are 21H461 addresses that read zero pages here; their bindings stay commented out
+# (the board stub answers) and so do their byte assertions -- checking a zero page proves nothing.
 # bindings['_native_legacy_vsync_notify']=0xfffffff005796720
-# Slot 301 fills the six refresh words that setDisplayRefreshProperties publishes as IOMFBDisplayRefresh (minimum interval, its mach
-# time, maximum interval, its mach time, step, its mach time; intervals in 32.32 seconds): the generic body fixes the minimum at
-# 0x04444444 (1/60 s), and the render server paces its display timer by it.
-require(int(methods[301]['address'],16)==0xfffffff00579ea5c and read(0xfffffff00579ea68,8)==bytes.fromhex('888888d28888a0f2') and
-        read(0xfffffff00579ec54,4)==bytes.fromhex('08b544f9'),
-        'Original slot-301 refresh words with the 1/60 s minimum, called by setDisplayRefreshProperties')
-# setDisplayRefreshProperties itself (self): fills the six words through slot 301 and publishes them as IOMFBDisplayRefresh. Nothing in
-# the family calls it (the platform subclass does), so without it the render server falls back to its own 1/60 s heartbeat.
-require(read(0xfffffff00579ebb8,16)==bytes.fromhex('ff0302d1fd7b07a9fdc30191a0031ff8') and
-        read(0xfffffff00579ed54,16)==bytes.fromhex('086540f90173ff90218c0c9100013fd6'),
-        'Original setDisplayRefreshProperties publishing IOMFBDisplayRefresh through setProperty')
-# ios16: setDisplayRefreshProperties' reference address is a zero page here; the stub answers.
 # bindings['_native_legacy_set_refresh_properties']=0xfffffff00579ebb8
-# Both protected destructors/constructors must follow the exact original chain.
+#
+# ---- 20F66 (iOS 16.5) ABI checks -------------------------------------------------------------------------
+# Every expected word below was read from this image (build/round1/kernel/kernel.macho) and, where a 20H392 twin
+# exists, verified instruction-for-instruction against it (slot 296: 275/275 non-pc-relative words equal,
+# slot 295: 84/84).  These replace the 21H461 address assertions, which landed on zero pages and could never fail.
+# They are hard: a re-build that moves the class must be re-measured, not silently skipped.
+def _w(va):return struct.unpack('<I',read(va,4))[0]
+def _q(va):return struct.unpack('<Q',read(va,8))[0]
 def branch(pc):
-    word=struct.unpack('<I',read(pc,4))[0];require(word&0xfc000000==0x94000000,'Actual protected base call')
+    word=_w(pc);require16(word&0xfc000000==0x94000000,'%#x is a bl'%pc)
     value=word&0x3ffffff;return pc+4*(value-(1<<26) if value&(1<<25) else value)
-require(branch(0xfffffff0057865fc)==0xfffffff00577b510 and branch(0xfffffff005786630)==0xfffffff00577b55c,
-        'Original protected Legacy C2/D2 really call their original Service bases')
-# Actual caller passes only self at slot 288 and tests bit zero of w0.
-require(read(0xfffffff005787ef8,16)==bytes.fromhex('080040f9088144f900013fd6e0000037'),
-        'Original bool start_hardware() call and result check')
-getter=int(methods[249]['address'],16)
-for offset,field in [(0x30,5808),(0x58,5812)]:
-    require(struct.unpack('<I',read(getter+offset,4))[0]==0xb9400000|((field//4)<<10)|(8<<5)|8,
-            'Actual original width/height getter fields')
-require(int(methods[295]['address'],16)==0xfffffff005795b88 and
-        read(0xfffffff005795b98,16)==bytes.fromhex('e00740f9280080520101001272d3ff97'),
-        'Actual original slot-295 passes true to the normal current completion body')
-require(read(0xfffffff00578aa7c,24)==bytes.fromhex('080040f9084545f9030080d2e20303aa0400805200013fd6'),
-        'Original completion calls optional report slot 337 with null outputs and zero limit')
-require(read(0xfffffff005777e9c,16)==bytes.fromhex('080040f908e142f900013fd6c0000036'),
-        'Original isMainDisplay dispatch uses only self and tests boolean bit zero')
+_c2=bindings['__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass']
+# 1) legacy_C2 is the constructor, not a mid-function address: prologue sub sp,#0x30 / stp x29,x30 /
+#    add x29,sp,#0x20, then adrp 0x5def000 + add #0x250 + add #0x10 == the fixture's legacy_vptr.
+require16(_w(_c2+0x0)==0xd100c3ff and _w(_c2+0x4)==0xa9027bfd and _w(_c2+0x8)==0x910083fd,
+          'legacy_C2 %#x starts with the original constructor prologue'%_c2)
+require16(_w(_c2+0xc)==0xd0008f08 and _w(_c2+0x10)==0x91094108 and _w(_c2+0x14)==0x91004108,
+          'legacy_C2 %#x stores the legacy vptr'%_c2)
+require16(0xfffffff005def000+0x250+0x10==int(audit['legacy_vptr'],16),'legacy_C2 vptr == fixture legacy_vptr')
+# 2) the constructor chains to its base constructor in the same kext (0x4c0386c, prologue sub sp,#0x30) --
+#    the class registration passes super metaclass 0x6a3c000, a kext object, so the parent is another
+#    IOMobileFramebuffer class rather than IOService.  Slot indices are unaffected: the parent's own first 168
+#    entries are IOService's, so index 168 is still the first slot above IOService (fixture
+#    inherited_generic_changes starts at 168).
+require16(branch(_c2+0x30)==0xfffffff004c0386c and _w(0xfffffff004c0386c)==0xd100c3ff,
+          'C2 calls the original base C2')
+# 3) gMetaClass binding is the metaclass object at vptr-32 (class registration at 0x4c27bb4 uses the same object).
+require16(_q(int(audit['legacy_vptr'],16)-32)==bindings['__ZN25IOMobileFramebufferLegacy10gMetaClassE'],
+          'gMetaClass is the object at vptr-32')
+# 4) slot 296 verifier: masks +0x318, geometry +0x320, options +0x32c, surfaces +0x888, rectangles +0x11/+0x51.
+_v296=int(methods[296]['address'],16)
+require16(_v296==0xfffffff004c234a0,'slot 296 is the measured verifier')
+require16(all(_w(_v296+o)==e for o,e in ((0x20,0xb9431908),(0x40,0xb9432108),(0x194,0xb9432d08),
+                                         (0x214,0x91222108),(0x280,0x91004508),(0x404,0x91014508))),
+          'slot-296 verifier reads the request fields the driver parses')
+# 5) slot 295 completeCurrentSwap: queue head this+0x1310, list node +0x968, queued flag +0x54a.
+_v295=int(methods[295]['address'],16)
+require16(_v295==0xfffffff004c23074,'slot 295 is the measured completeCurrentSwap')
+require16(all(_w(_v295+o)==e for o,e in ((0x30,0xf9498908),(0x5c,0xf944b508),(0x80,0x39552908))),
+          'slot-295 walks the +0x1310 queue with +0x968 nodes and the +0x54a flag')
+# 6) slot 336 state setter: changed at +0x10, request+0x04 -> this+0x1474, request+0x0C -> this+0x1478.
+_v336=int(methods[336]['address'],16)
+require16(_v336==0xfffffff004c1e1d8,'slot 336 is the measured state setter')
+require16(_w(_v336+0x34)==0x39404108 and _w(_v336+0x88)==0xb9147528 and _w(_v336+0xdc)==0xb9147928,
+          'slot-336 writes requested/powered to this+0x1474/+0x1478')
+# 7) slot 287 (not 301) builds the six refresh words with the 1/60 s minimum 0x04444444.
+_v287=int(methods[287]['address'],16)
+require16(_w(_v287+0xc)==0xd2888888 and _w(_v287+0x10)==0xf2a08888,
+          'slot-287 carries the 0x04444444 refresh minimum')
+# Slots whose 21H461 semantics this image contradicts are no longer asserted by address: 249 (returns 7),
+# 301 (returns 0), and the 21H461 call-site probes at 0x5787ef8 / 0x578aa7c / 0x5777e9c (absent here).
 asm=OUT/'original-bindings.S';asm.write_text(''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name,va in sorted(bindings.items())))
 sdk=run(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
 run(['xcrun','clang','-target','arm64-apple-ios17.0','-isysroot',sdk,'-c',asm,'-o',OUT/'original-bindings.o'])

@@ -39,7 +39,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT / 'kits/XnuPrelink'))
 from native_prelink import macho, backed_offset  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parent / 'hid-event-20H392.json'
+FIXTURE = Path(__file__).resolve().parent / 'hid-event-20F66.json'   # 16.5 (20F66) fixture; the 20H392 one is hid-event-20H392.json
 BOARD_SHIFT = 0x1000000
 
 fixture = json.loads(FIXTURE.read_text())

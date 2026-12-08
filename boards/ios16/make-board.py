@@ -110,13 +110,11 @@ ARCHIVES_NEW = '''archives = [
   # IOFramebuffer to attach to -- without it SpringBoard starts and dies because there is
   # no display server to talk to.
   #
-  # OFF IN ROUND 1. Its audit binds the archive to the original IOMobileGraphicsFamily
-  # class of a prelinked reference kernel built WITHOUT the display backend (the same
-  # chicken-and-egg as audit-storage-interface-static.py above, which is why this board's
-  # storage entry is the bare transport), and no 20F66 candidate exists yet. Round 1
-  # produces that candidate; round 2 is the commit that restores this line and points
-  # DISPLAY_REF_RUN at round 1's kernel artifact.
-  # "build-native-legacy-display-ios16.py",
+  # Back in for round 2: round 1 (run 48080441641) built the prelinked reference candidate this
+  # archive's audit needs, and the workflow's DISPLAY_REF_RUN points at that artifact. The class
+  # ABI is the 20F66 one (abi/ios16-display-abi-20F66.json): vtable 0x5def260, 338 slots,
+  # C2 0x4c0dbbc, class size 0x1660.
+  "build-native-legacy-display-ios16.py",
 ]'''
 
 BOARD_NAME_OLD = 'name = "droidvm"\nsoc = "crosvm-gunyah"\ndescription = "DroidVM guest (crosvm on Gunyah)"'

@@ -30,7 +30,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT / 'kits/XnuPrelink'))
 from native_prelink import macho  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parent / 'hid-device-20H392.json'
+FIXTURE = Path(__file__).resolve().parent / 'hid-device-20F66.json'   # 16.5 (20F66) fixture; the 20H392 one is hid-device-20H392.json
 
 
 def run(cmd, **kw):
