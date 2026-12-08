@@ -1,0 +1,1 @@
+ios165 round 2c: emit the C-prefixed constructor alias the extern decl resolves to

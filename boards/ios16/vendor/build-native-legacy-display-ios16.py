@@ -297,7 +297,14 @@ require16(_w(_v287+0xc)==0xd2888888 and _w(_v287+0x10)==0xf2a08888,
           'slot-287 carries the 0x04444444 refresh minimum')
 # Slots whose 21H461 semantics this image contradicts are no longer asserted by address: 249 (returns 7),
 # 301 (returns 0), and the 21H461 call-site probes at 0x5787ef8 / 0x578aa7c / 0x5777e9c (absent here).
-asm=OUT/'original-bindings.S';asm.write_text(''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name,va in sorted(bindings.items())))
+# The driver calls the constructor through an `extern "C"` declaration, so the linker looks for
+# the C-prefixed spelling of the mangled name (___ZN..., one more underscore than the .set below
+# gives).  Both spellings are emitted: the plain one keeps the undefined==set(bindings) audit
+# meaningful, the underscored one is what the C declaration actually resolves to.
+_C2NAME='__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass'
+asm=OUT/'original-bindings.S'
+asm.write_text(''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name,va in sorted(bindings.items()))
+               +f'.globl _{_C2NAME}\n.set _{_C2NAME}, {bindings[_C2NAME]:#x}\n')
 sdk=run(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
 run(['xcrun','clang','-target','arm64-apple-ios17.0','-isysroot',sdk,'-c',asm,'-o',OUT/'original-bindings.o'])
 llvm=Path(run(['brew','--prefix','llvm'],text=True).strip())/'bin';late=OUT/'NativeLegacyDisplay.late.o'
