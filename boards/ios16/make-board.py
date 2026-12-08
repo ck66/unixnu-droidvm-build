@@ -8,17 +8,22 @@ that is already known to boot, so the diff against a working board stays visible
 small.  Everything specific to 20H392 is listed below and nothing else is touched.
 
 Values and where they come from (see hy4/ios16/PROGRESS.md):
-  [ipsw]                  20H392 / iPhone10,6 / d221ap (S1, six pins),
-                          fetch = KernelCache + DeviceTree + StaticTrustCache only,
-                          because a kernel-only build fetches no volume
-  [ipsw.sha256]           the four members measured 2026-11-18 against 122-77006
+  [ipsw]                  20F66 / iPhone10,3 / d22ap (board 6, the Qualcomm iPhone X),
+                          fetch = KernelCache + DeviceTree + StaticTrustCache +
+                          Cryptex1,SystemTrustCache; the last one is the 1.5 KB SystemOS
+                          trust cache, not the 2.7 GB volume, so a kernel-only build
+                          still pulls ~18 MB
+  [ipsw.sha256]           the four members measured 2026-12-08 against 032-85130; keys
+                          are basenames because unixnu's ipsw.py looks a member up as
+                          Path(name).name
   [kernel] defconfig      ios16_defconfig (ported from whyred_defconfig)
   [kernel] archives       build-droidvm-all.py's REFERENCE_ARCHIVES: no storage,
                           no display, no owner root -- this run only wants a kernel
-  [kernel.prelink]        the decompressed 20H392 slice (2ec297ba…), the AMFI
-                          initializer inside that slice's own __TEXT_EXEC
-                          (0xfffffff005703c54), and S7's 30 roots (no codeless
-                          IOHIDEventDriver, which the 17.7.11 board does list)
+  [kernel.prelink]        the decompressed 20F66 arm64 slice (e6fa7559…), no AMFI
+                          initializer (none measured for this kernelcache; the 20H392
+                          one is version bound), and the same 30 roots as 20H392 (no
+                          codeless IOHIDEventDriver, which the 17.7.11 board does list)
+  [payload.adt]           iPhone10,3 identity read from the IPSW's own device tree
   [payload]/[adt]         identity only; the volume UUID is a seed output, never
                           copied from another board
 """
@@ -35,25 +40,30 @@ chip_id = 0x8011
 board_id = 12
 fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppOS", "Cryptex1,AppTrustCache"]'''
 
-IPSW_NEW = '''url = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
-product = "iPhone10,6"
-version = "16.7.16"
-build = "20H392"
-device_class = "d221ap"
+IPSW_NEW = '''url = "https://updates.cdn-apple.com/2023SpringFCS/fullrestores/032-85130/6AB0D10A-8AF9-4F6C-8CF5-A1B315CABE88/iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
+product = "iPhone10,3"
+version = "16.5"
+build = "20F66"
+device_class = "d22ap"
 chip_id = 0x8015
-board_id = 14
-# A kernel-only build fetches no volume: the OS/SystemOS dmgs are 7.7 GB and bvxn-wrapped.
-fetch = ["KernelCache", "DeviceTree", "StaticTrustCache"]'''
+board_id = 6
+# Cryptex1,SystemTrustCache is the SystemOS volume's 1.5 KB trust cache
+# (Firmware/096-04666-078.dmg.trustcache), not its 2.7 GB dmg: the volume itself is only
+# fetched in the payload step, so a kernel-only build still pulls ~18 MB.
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]'''
 
 PIN_OLD = '''"044-76040-038.dmg" = "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d"
 "044-76034-038.dmg" = "b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f"'''
 
-PIN_NEW = '''# Measured 2026-11-18 against 122-77006 with tools/ipswfetch.py over HTTP Range; the whole
-# archive hashes to ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb.
-"kernelcache.release.iphone10b" = "2d6a13d040aaf87cec09bb6906d43e9bd8cea951e43d1aa1cd62707dfdc5aaec"
-"Firmware/all_flash/DeviceTree.d221ap.im4p" = "889e838319619c10f5f7f6ef25f9ff2a3a652a3c078803038ba678efa1201b79"
-"Firmware/087-86698-044.dmg.trustcache" = "63e01c03b31e1532a5581a24865490673f0b5c297b0199fe0095637c6100ef4b"
-"Firmware/087-86593-047.dmg.trustcache" = "9cc478fe3525e2683b5b9ea1eea0851eaebebdab21d206556233400e59d2e361"'''
+PIN_NEW = '''# Measured 2026-12-08 against 032-85130 by streaming the zip members; the whole archive
+# hashes to c1091c401f67e3aa7cdfeb2cc19e6c79be3c957aae4e097a019e9ccea07d52f2. Keys are
+# basenames, because unixnu's ipsw.py pins with Path(name).name and a full path would match
+# nothing, leaving the pin silently ineffective. The last two are the OS and
+# Cryptex1,SystemOS trust caches the payload step consumes.
+"kernelcache.release.iphone10b" = "f753edf09be3cf2b21f4dead9deb44809d1f7f0efe8fb94c767ff500dc763fc1"
+"DeviceTree.d22ap.im4p" = "51e7e42b74fb5e4cf5c7c1eed30b3d79ec829edfe8c0884c2e7839ddf62a4853"
+"096-04088-077.dmg.trustcache" = "df0f60fd05b7c312ad0fddb5c85d8adf97b487e8500518337bc4cbde3ca73ea7"
+"096-04666-078.dmg.trustcache" = "501fa23c4620e68e48b91bd2ba8d74251d4fbe37147290650cf717bbef619616"'''
 
 ARCHIVES_NEW = '''archives = [
   # Only what this board's defconfig actually links. ios16_defconfig says storage, display,
@@ -99,11 +109,18 @@ ARCHIVES_NEW = '''archives = [
   # CONFIG_XNU_NATIVE_LEGACY_DISPLAY is on, and that is what gives backboardd an
   # IOFramebuffer to attach to -- without it SpringBoard starts and dies because there is
   # no display server to talk to.
-  "build-native-legacy-display-ios16.py",
+  #
+  # OFF IN ROUND 1. Its audit binds the archive to the original IOMobileGraphicsFamily
+  # class of a prelinked reference kernel built WITHOUT the display backend (the same
+  # chicken-and-egg as audit-storage-interface-static.py above, which is why this board's
+  # storage entry is the bare transport), and no 20F66 candidate exists yet. Round 1
+  # produces that candidate; round 2 is the commit that restores this line and points
+  # DISPLAY_REF_RUN at round 1's kernel artifact.
+  # "build-native-legacy-display-ios16.py",
 ]'''
 
 BOARD_NAME_OLD = 'name = "droidvm"\nsoc = "crosvm-gunyah"\ndescription = "DroidVM guest (crosvm on Gunyah)"'
-BOARD_NAME_NEW = 'name = "ios16"\nsoc = "crosvm-gunyah"\ndescription = "DroidVM guest (crosvm on Gunyah), iOS 16.7.16 profile"'
+BOARD_NAME_NEW = 'name = "ios16"\nsoc = "crosvm-gunyah"\ndescription = "DroidVM guest (crosvm on Gunyah), iOS 16.5 (20F66), iPhone X (iPhone10,3 / d22ap)"'
 
 
 def main():
@@ -146,18 +163,37 @@ def main():
     end = text.index('\n]', start)
     text = text[:start] + ARCHIVES_NEW + text[end + 2:]
 
+    # Measured on the 20F66 kernelcache's single arm64 fat slice: that is what ipsw.py writes
+    # to kernelcache.decompressed, not the whole fat image (which hashes to 6a6f5001…).
     sub('kernelcache_sha256 = "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7"',
-        'kernelcache_sha256 = "2ec297bac95bcba01046fd0148e97e7e5885c05a6c18827f39f534ba375c1221"')
+        'kernelcache_sha256 = "e6fa75598f47b5a9460a60913e2ac8e4cd6cd60eb475bb31da65b68ffbcfdad5"')
+    # Left unset on purpose: no address has been measured for the 20F66 kernelcache, and the
+    # 20H392 (0xfffffff005703c54) and 17.7.11 (0xfffffff005ab4ae0) values are version bound.
+    # emit_prelink skips the pre-lockdown call when it is absent; AMFI still starts through
+    # its ordinary routine.
     sub('early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff005ab4ae0"',
-        'early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff005703c54"')
+        '# "early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=<unslid __TEXT_EXEC address>"\n'
+        '# Unset: no address measured for the 20F66 kernelcache. See this file\'s header.')
     # 17.7.11 ships 31 roots; S7's real iOS 16 profile ships 30 (no codeless IOHIDEventDriver).
     sub('  "com.apple.iokit.IOHIDEventDriver",\n', '')
 
     sub('root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"   # the original OS volume',
         'root_match_volume_uuid = "TODO"   # seed output; never copy another board value')
-    sub('ipad_identity = true', 'ipad_identity = false')
+    # Identity: keep --ipad-identity. make-droidvm-adt.py refuses --identity-tree without it,
+    # and the flag is what makes the ADT carry a real identity instead of "droidvm-first-boot"
+    # with no target-type. What changes is where the identity comes from: the target OS's own
+    # device tree rather than the iPad7,1 fallback. unixnu runs the tool with cwd=<tree>, so the
+    # path is tree-relative; the workflow stages the fetched tree at .cache/firmware/.
+    sub('ipad_identity = true',
+        'ipad_identity = true   # with --identity-tree below: the ADT tool requires both')
+    sub('tool_args = ["--dynamic", "--boot-video-mib", "8", "--reclaim-memory", "--display-gamut", "sRGB"]',
+        'tool_args = ["--dynamic", "--boot-video-mib", "8", "--reclaim-memory", "--display-gamut", "sRGB",\n'
+        '             # iPhone10,3 (D22AP): model, target-type, board name and /product (product-name,\n'
+        '             # artwork-device-idiom/subtype, artwork-scale-factor, product-id) come from the\n'
+        '             # IPSW\'s own device tree, not from the iPad7,1 fallback.\n'
+        '             "--identity-tree", ".cache/firmware/DeviceTree.d22ap.im4p"]')
     sub('chip_id = "8011"                     # iPad7,1 (A10X), as board [ipsw] chip_id',
-        'chip_id = "8015"                     # iPhone10,6 (A11), as board [ipsw] chip_id')
+        'chip_id = "8015"                     # iPhone10,3 (A11), as board [ipsw] chip_id')
 
     path.write_text(text)
 
@@ -166,9 +202,20 @@ def main():
     # The one field that must NOT follow the 17.7.11 board: 8796 writes no .noctf file.
     assert board['kernel']['prelink']['kernel'].endswith('.unstripped'), board['kernel']['prelink']['kernel']
     assert len(board['kernel']['prelink']['roots']) == 30, len(board['kernel']['prelink']['roots'])
-    assert board['kernel']['prelink']['kernelcache_sha256'].startswith('2ec297ba')
-    assert board['kernel']['prelink']['early_security_init'].endswith('0xfffffff005703c54')
-    assert board['ipsw']['build'] == '20H392' and board['ipsw']['device_class'] == 'd221ap'
+    assert board['kernel']['prelink']['kernelcache_sha256'].startswith('e6fa7559')
+    # Unset, and the absence is the assertion: a value here would be a fabricated address.
+    assert 'early_security_init' not in board['kernel']['prelink'], board['kernel']['prelink'].get('early_security_init')
+    assert board['ipsw']['build'] == '20F66' and board['ipsw']['device_class'] == 'd22ap'
+    assert board['ipsw']['product'] == 'iPhone10,3' and board['ipsw']['board_id'] == 6
+    assert board['ipsw']['version'] == '16.5'
+    # Every pin key must be a basename, or unixnu's Path(name).name lookup misses it silently.
+    assert all('/' not in key for key in board['ipsw']['sha256']), board['ipsw']['sha256']
+    # The ADT must take its identity from the target OS's tree, and keep --ipad-identity.
+    adt = board['payload']['adt']
+    assert adt['ipad_identity'] is True, adt.get('ipad_identity')
+    assert '--identity-tree' in adt['tool_args'], adt['tool_args']
+    assert adt['tool_args'][adt['tool_args'].index('--identity-tree') + 1].endswith('DeviceTree.d22ap.im4p')
+    assert adt['chip_id'] == '8015', adt.get('chip_id')
     print('board %s: %s %s, roots %d, archives %d, fetch %s' % (
         board['board']['name'], board['ipsw']['product'], board['ipsw']['build'],
         len(board['kernel']['prelink']['roots']), len(board['kernel']['archives']),

@@ -115,17 +115,22 @@ jobs:
 
           # iOS 16: the arch layer's own feeds.toml pins xnu-10063.141.1 and states that
           # "everything that depends on the Darwin version is set here". A device may add its own
-          # feeds, so the same source name is declared again with the 20H392 revision. If the
+          # feeds, so the same source name is declared again with the 20F66 revision. If the
           # resolver keeps the first definition, `unixnu fetch` still pulls 10063 and the build
           # step prints the tree's commit, so the log says which one we got.
+          #
+          # 8796.101.5, not 8796.141.3: 20F66 is Darwin 22.5.0, and 8796.101.5 is the earliest
+          # open-source drop of the 8796 train and the closest to it. aca3bea is the commit the
+          # xnu-8796.101.5 annotated tag dereferences to (verified against the GitHub API). The
+          # kexts in this IPSW carry CFBundleVersion 22.5.0, which confirms the Darwin version.
           [[source]]
           name = "xnu"
           kind = "refer"
           git = "https://github.com/apple-oss-distributions/xnu.git"
-          ref = "xnu-8796.141.3"
-          commit = "1b191cb58250d0705d8a51287127505aa4bc0789"
-          darwin = "22.6.0"
-          version = "8796.141.3"
+          ref = "xnu-8796.101.5"
+          commit = "aca3beaa3dfbd42498b42c5e5ce20a938e6554e5"
+          darwin = "22.5.0"
+          version = "8796.101.5"
           driverkit_tag = "xnu-8796.101.5"
           trustcache_tag = "xnu-8796.101.5"
           FEEDEOF
