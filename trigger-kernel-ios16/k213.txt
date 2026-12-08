@@ -1,0 +1,1 @@
+k213: queue the user-activity tickle on the display work loop (k212 called it inline and wedged the guest)

@@ -361,6 +361,7 @@ bool NativeLegacyClient::inFamily=false;
 // activity: the lock screen's idle timer is driven by the power tree, so without this the guest believes
 // nobody has touched it since boot and blanks the panel again as soon as it is woken.
 static void *gActivityService = nullptr;
+volatile uint32_t native_user_activity_calls;
 
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
@@ -1306,5 +1307,16 @@ extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display
 extern "C" void native_user_activity(void) {
     void *service=__atomic_load_n(&gActivityService,__ATOMIC_RELAXED);
     if(!service)return;
-    static_cast<NativeLegacyDisplay *>(service)->activityTickle(kIOPMSuperclassPolicy1,0);
+    NativeLegacyDisplay *d=static_cast<NativeLegacyDisplay *>(service);
+    IOWorkLoop *loop=d->getWorkLoop();
+    if(!loop)return;
+    // Queued, never inline: activityTickle takes the power tree's locks and the input worker is not allowed
+    // to wait for them (doing so on k212 wedged the guest). Same pattern as gpuComplete above.
+    auto action=[](OSObject *o,void *,void *,void *,void *)->IOReturn {
+        static_cast<NativeLegacyDisplay *>(o)->activityTickle(kIOPMSuperclassPolicy1,0);
+        native_user_activity_calls=native_user_activity_calls+1;
+        return kIOReturnSuccess;
+    };
+    loop->runAction(action,d,nullptr,nullptr,nullptr);
 }
+
