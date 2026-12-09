@@ -1,0 +1,320 @@
+run 48327091212
+--- sizes ---
+2 1
+--- inputs / sha256 ---
+== 2 GiB
+{
+  "build": "20F66",
+  "volume_uuid": "EACCDF77-F60B-482E-A24D-C990A067D1EF",
+  "launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "os_image": "096-04088-077.dmg",
+  "seed": "data-2g-27.dbr",
+  "seed_sha256": "62e8205bd900ecaccec4af6a05397cd2bd2c76eed9dfaee58064bf78aa786187",
+  "preferences": [
+    "mobile:com.apple.coreanimation:CAEnableMedina=false",
+    "root:com.apple.coreanimation:CAEnableMedina=false",
+    "mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait"
+  ],
+  "plugin": null,
+  "gpu_clients": null
+}
+62e8205bd900ecaccec4af6a05397cd2bd2c76eed9dfaee58064bf78aa786187  data-2g-27.dbr  1294480 bytes
+f537718a89532700867946499b5b51e90da4242956deefb3e48d93458b108096  data-2g-skip.dbr  1147024 bytes
+002fea21b7dec9becd04d3dd783a7b894130cffd4668454bd3f29cb5c6e220da  data-2g.dbr  979072 bytes
+e17cbf03c652f49542e3bebec2ebf6535e5cf774ced738b4367083d113133671  data-32.dbr  946256 bytes
+== 1 GiB
+{
+  "build": "20F66",
+  "volume_uuid": "7734ECC0-6255-4517-B4AA-0AD735D4CA78",
+  "launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "os_image": "096-04088-077.dmg",
+  "seed": "data-1g-27.dbr",
+  "seed_sha256": "cab95f235985c628766968c3cbd2483f413cfdf569a8a5a4a83c485ebfb3d0e1",
+  "preferences": [
+    "mobile:com.apple.coreanimation:CAEnableMedina=false",
+    "root:com.apple.coreanimation:CAEnableMedina=false",
+    "mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait"
+  ],
+  "plugin": null,
+  "gpu_clients": null
+}
+cab95f235985c628766968c3cbd2483f413cfdf569a8a5a4a83c485ebfb3d0e1  data-1g-27.dbr  1294480 bytes
+22e9e329fa140f861e89e92b270a1c34390e4ae301bc44b6c818d0a2c1efee02  data-1g-skip.dbr  1147024 bytes
+50dad8802ae9344c5689db6e14697b0a103cc600de69aa3099afd1d74a4ee2dc  data-1g.dbr  979072 bytes
+c26cb5d5bdfc22a515a0d42ed96496b6924f6b860a03b9fc04c3ce49e41c3530  data-32.dbr  946256 bytes
+--- seed.json ---
+[/Users/runner/work/_temp/out/1g]
+{
+  "build": "20F66",
+  "volume_uuid": "7734ECC0-6255-4517-B4AA-0AD735D4CA78",
+  "launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "os_image": "096-04088-077.dmg",
+  "seed": "data-1g-27.dbr",
+  "seed_sha256": "cab95f235985c628766968c3cbd2483f413cfdf569a8a5a4a83c485ebfb3d0e1",
+  "preferences": [
+    "mobile:com.apple.coreanimation:CAEnableMedina=false",
+    "root:com.apple.coreanimation:CAEnableMedina=false",
+    "mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait"
+  ],
+  "plugin": null,
+  "gpu_clients": null
+}
+[/Users/runner/work/_temp/out/2g]
+{
+  "build": "20F66",
+  "volume_uuid": "EACCDF77-F60B-482E-A24D-C990A067D1EF",
+  "launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "os_image": "096-04088-077.dmg",
+  "seed": "data-2g-27.dbr",
+  "seed_sha256": "62e8205bd900ecaccec4af6a05397cd2bd2c76eed9dfaee58064bf78aa786187",
+  "preferences": [
+    "mobile:com.apple.coreanimation:CAEnableMedina=false",
+    "root:com.apple.coreanimation:CAEnableMedina=false",
+    "mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait"
+  ],
+  "plugin": null,
+  "gpu_clients": null
+}
+[/Users/runner/work/_temp/out/seed-1g.log]
+[/Users/runner/work/_temp/out/seed-2g.log]
+--- setup-skip evidence ---
+[/Users/runner/work/_temp/out/1g]
+[before]
+{
+  "seed": "data-1g.dbr",
+  "logical": 1073741824,
+  "extents": 6,
+  "plists": {
+    "com.apple.purplebuddy": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
+      "present": false,
+      "values": null
+    },
+    "com.apple.migration": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
+      "present": false,
+      "values": null
+    }
+  }
+}
+[after]
+{
+  "seed": "data-1g-skip.dbr",
+  "logical": 1073741824,
+  "extents": 7,
+  "plists": {
+    "com.apple.purplebuddy": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
+      "present": true,
+      "values": {
+        "SetupDone": true,
+        "SetupFinishedAllSteps": true,
+        "SetupVersion": 11,
+        "daemonizeNeedsToRun": false
+      }
+    },
+    "com.apple.purplebuddy.notbackedup": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist",
+      "present": true,
+      "values": {
+        "ShouldRunDiagnosticsMiniBuddy": false,
+        "ShouldRunHSA2MiniBuddy": false,
+        "ShouldRunKeychainSyncMiniBuddy": false,
+        "ShouldRunMesaMiniBuddy": false,
+        "ShouldRunPaymentMiniBuddy": false,
+        "ShouldRunStandardMiniBuddy": false,
+        "SilentICDPUpgrade": false
+      }
+    },
+    "com.apple.migration": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
+      "present": true,
+      "values": {
+        "DMUserDataDisposition": {
+          "SyntheticDidUpgrade": false,
+          "buildVersion": "20F66"
+        },
+        "LastSystemVersion": "20F66"
+      }
+    },
+    "com.apple.springboard": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
+      "present": true,
+      "values": {
+        "BKNoWatchdogs": true,
+        "FBLaunchWatchdogExceptions": {
+          "com.apple.purplebuddy": 100.0
+        },
+        "MCForceShowCloudConfigurationUI": false
+      }
+    }
+  }
+}
+[/Users/runner/work/_temp/out/2g]
+[before]
+{
+  "seed": "data-2g.dbr",
+  "logical": 2147483648,
+  "extents": 6,
+  "plists": {
+    "com.apple.purplebuddy": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
+      "present": false,
+      "values": null
+    },
+    "com.apple.migration": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
+      "present": false,
+      "values": null
+    }
+  }
+}
+[after]
+{
+  "seed": "data-2g-skip.dbr",
+  "logical": 2147483648,
+  "extents": 7,
+  "plists": {
+    "com.apple.purplebuddy": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
+      "present": true,
+      "values": {
+        "SetupDone": true,
+        "SetupFinishedAllSteps": true,
+        "SetupVersion": 11,
+        "daemonizeNeedsToRun": false
+      }
+    },
+    "com.apple.purplebuddy.notbackedup": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist",
+      "present": true,
+      "values": {
+        "ShouldRunDiagnosticsMiniBuddy": false,
+        "ShouldRunHSA2MiniBuddy": false,
+        "ShouldRunKeychainSyncMiniBuddy": false,
+        "ShouldRunMesaMiniBuddy": false,
+        "ShouldRunPaymentMiniBuddy": false,
+        "ShouldRunStandardMiniBuddy": false,
+        "SilentICDPUpgrade": false
+      }
+    },
+    "com.apple.migration": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
+      "present": true,
+      "values": {
+        "DMUserDataDisposition": {
+          "SyntheticDidUpgrade": false,
+          "buildVersion": "20F66"
+        },
+        "LastSystemVersion": "20F66"
+      }
+    },
+    "com.apple.springboard": {
+      "plist": "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
+      "present": true,
+      "values": {
+        "BKNoWatchdogs": true,
+        "FBLaunchWatchdogExceptions": {
+          "com.apple.purplebuddy": 100.0
+        },
+        "MCForceShowCloudConfigurationUI": false
+      }
+    }
+  }
+}
+[/Users/runner/work/_temp/out/seed-1g.log]
+[before]
+[after]
+[/Users/runner/work/_temp/out/seed-2g.log]
+[before]
+[after]
+--- logs (tail) ---
+[/Users/runner/work/_temp/out/seed-1g.log]
+  "source": "github.com/dipa-studio/ios-sweet tools/sweet-root-tweaks.py"
+}
++ python3 /tmp/droidvm27-seed-runner/seedtree/scripts/seed-data-prefs.py /tmp/droidvm27-seed-runner/data/data-1g-skip.dbr /tmp/droidvm27-seed-runner/data/data-1g-27.dbr mobile:com.apple.coreanimation:CAEnableMedina=false root:com.apple.coreanimation:CAEnableMedina=false mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait
+"disk4" ejected.
+pref mobile com.apple.backboardd {'BKForceMirroredOrientation': 'portrait'}
+pref mobile com.apple.coreanimation {'CAEnableMedina': False}
+pref root com.apple.coreanimation {'CAEnableMedina': False}
+{
+  "base_sha256": "3b90dfc3e65532f98ed2506ca1e0b51ce399aeb24c7f96da676e7585f710fc2a",
+  "output": {
+    "bytes": 1073741824,
+    "sha256": "b72000d6ddaad3818d6fe299f8d03aeec0bf9b175a21283b53277ffadf00ab87",
+    "encoded_bytes": 1294480,
+    "encoded_sha256": "cab95f235985c628766968c3cbd2483f413cfdf569a8a5a4a83c485ebfb3d0e1",
+    "packed": true
+  },
+  "preferences": {
+    "mobile:com.apple.backboardd": {
+      "BKForceMirroredOrientation": "portrait"
+    },
+    "mobile:com.apple.coreanimation": {
+      "CAEnableMedina": false
+    },
+    "root:com.apple.coreanimation": {
+      "CAEnableMedina": false
+    }
+  }
+}
+Data seed /Users/runner/work/_temp/tree-1g/build/droidvm-data-20F66/data-1g-27.dbr: volume UUID 7734ECC0-6255-4517-B4AA-0AD735D4CA78
+NOTE: set CONFIG_XNU_OWNER_DATA_VOLUME_UUID="7734ECC0-6255-4517-B4AA-0AD735D4CA78" in /Users/runner/work/unixnu-droidvm-build/unixnu-droidvm-build/droidvm/ipados27/configs/droidvm_ipados27_defconfig, merge it again (unixnu defconfig -D <board> droidvm_ipados27_defconfig), remove /Users/runner/work/_temp/tree-1g/build/xnu/ios-obj/*/bsd/DEVELOPMENT/kern_exec.o and build the kernel again
+[/Users/runner/work/_temp/out/seed-2g.log]
+  "source": "github.com/dipa-studio/ios-sweet tools/sweet-root-tweaks.py"
+}
++ python3 /tmp/droidvm27-seed-runner/seedtree/scripts/seed-data-prefs.py /tmp/droidvm27-seed-runner/data/data-2g-skip.dbr /tmp/droidvm27-seed-runner/data/data-2g-27.dbr mobile:com.apple.coreanimation:CAEnableMedina=false root:com.apple.coreanimation:CAEnableMedina=false mobile:com.apple.backboardd:BKForceMirroredOrientation=portrait
+"disk4" ejected.
+pref mobile com.apple.backboardd {'BKForceMirroredOrientation': 'portrait'}
+pref mobile com.apple.coreanimation {'CAEnableMedina': False}
+pref root com.apple.coreanimation {'CAEnableMedina': False}
+{
+  "base_sha256": "7682b805262baf2ebad138bccb74beba9c5986104ad915d0a7577ad309062e4f",
+  "output": {
+    "bytes": 2147483648,
+    "sha256": "8e3506cbc59211e66b2782fbb9156ca446ab2d6d4d0c5123deb2ad85e3d474c4",
+    "encoded_bytes": 1294480,
+    "encoded_sha256": "62e8205bd900ecaccec4af6a05397cd2bd2c76eed9dfaee58064bf78aa786187",
+    "packed": true
+  },
+  "preferences": {
+    "mobile:com.apple.backboardd": {
+      "BKForceMirroredOrientation": "portrait"
+    },
+    "mobile:com.apple.coreanimation": {
+      "CAEnableMedina": false
+    },
+    "root:com.apple.coreanimation": {
+      "CAEnableMedina": false
+    }
+  }
+}
+Data seed /Users/runner/work/_temp/tree-2g/build/droidvm-data-20F66/data-2g-27.dbr: volume UUID EACCDF77-F60B-482E-A24D-C990A067D1EF
+NOTE: set CONFIG_XNU_OWNER_DATA_VOLUME_UUID="EACCDF77-F60B-482E-A24D-C990A067D1EF" in /Users/runner/work/unixnu-droidvm-build/unixnu-droidvm-build/droidvm/ipados27/configs/droidvm_ipados27_defconfig, merge it again (unixnu defconfig -D <board> droidvm_ipados27_defconfig), remove /Users/runner/work/_temp/tree-2g/build/xnu/ios-obj/*/bsd/DEVELOPMENT/kern_exec.o and build the kernel again
+--- artefacts ---
+total 40
+drwxr-xr-x  9 runner  staff   288 Dec  9 14:58 1g
+drwxr-xr-x  9 runner  staff   288 Dec  9 14:58 2g
+-rw-r--r--  1 runner  staff  1908 Dec  9 14:58 inputs.txt
+-rw-r--r--  1 runner  staff  5636 Dec  9 14:58 seed-1g.log
+-rw-r--r--  1 runner  staff  5636 Dec  9 14:56 seed-2g.log
+
+/Users/runner/work/_temp/out/1g:
+total 8584
+-rw-r--r--  1 runner  staff     1567 Dec  9 14:58 after.json
+-rw-r--r--  1 runner  staff      421 Dec  9 14:58 before.json
+-rw-r--r--  1 runner  staff  1294480 Dec  9 14:58 data-1g-27.dbr
+-rw-r--r--  1 runner  staff  1147024 Dec  9 14:58 data-1g-skip.dbr
+-rw-r--r--  1 runner  staff   979072 Dec  9 14:58 data-1g.dbr
+-rw-r--r--  1 runner  staff   946256 Dec  9 14:58 data-32.dbr
+-rw-r--r--  1 runner  staff      567 Dec  9 14:58 seed.json
+
+/Users/runner/work/_temp/out/2g:
+total 8584
+-rw-r--r--  1 runner  staff     1567 Dec  9 14:58 after.json
+-rw-r--r--  1 runner  staff      421 Dec  9 14:58 before.json
+-rw-r--r--  1 runner  staff  1294480 Dec  9 14:56 data-2g-27.dbr
+-rw-r--r--  1 runner  staff  1147024 Dec  9 14:56 data-2g-skip.dbr
+-rw-r--r--  1 runner  staff   979072 Dec  9 14:56 data-2g.dbr
+-rw-r--r--  1 runner  staff   946256 Dec  9 14:56 data-32.dbr
+-rw-r--r--  1 runner  staff      567 Dec  9 14:56 seed.json
