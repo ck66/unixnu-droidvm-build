@@ -19,6 +19,13 @@ name: build data seed (ios16.5)
 # seed-data-grow.py --volatile --gib N, seed-data-skip-setup.py --build=20F66 (Setup
 # marked done: no Hello pane) and seed-data-prefs.py.
 #
+# The deliverable is data-<gib>g-skip.dbr, the skip variant: board.toml names that file in
+# --data-ramdisk and names scripts/seed-data-skip-setup.py as skip_setup_tool. Nothing else in
+# this pipeline skips Setup -- the ESP is assembled by hand (esp_edit.py only replaces
+# Payloads/scratch-data.img), so an unskipped seed boots the guest to the Hello pane. The run
+# therefore reads /private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist back out
+# of the packed image and requires SetupDone=true ("Prove Setup is skipped" below).
+#
 # Two container sizes are built, because the size is the one thing the loader can refuse:
 #   2 GiB -- the size droidvm's own chain asks for (NativeRamBlock serves at most 2 GiB
 #            from RAM). This repository's earlier 16.7.16 board saw a grown container
@@ -157,6 +164,10 @@ jobs:
           [ipsw]
           build = "$OS_BUILD"
           EOF
+          # One size failing must not hide the other's seed: DarwinBoot's refusal is
+          # size-specific, so the fallback is worth finishing either way. Only the primary
+          # size (the first of GIBS) is allowed to fail the job.
+          PRIMARY_GIB=$(echo $GIBS | awk '{print $1}')
           for GIB in $GIBS; do
             TREE="$RUNNER_TEMP/tree-${GIB}g"
             # The script copies TREE/scripts into its scratch tree; the real build tree's
@@ -164,8 +175,18 @@ jobs:
             rm -rf "$TREE"; mkdir -p "$TREE/scripts" "$TREE/build"
             cp -R UniXNU-seed/scripts/. "$TREE/scripts/"
             cp -R droidvm/scripts/. "$TREE/scripts/"
-            cp -R droidvm/ipados27/scripts/. "$TREE/scripts/"
+            # -L: four of ipados27/scripts' entries (add-app-cryptex-data.py,
+            # add-ownervisor-data.py, build-droidvm-gpu.py, make-droidvm-adt.py) are symlinks
+            # to ../../scripts/<name>.py -- the repository's own layout. Flattened into one
+            # directory that relative target no longer exists, and build-droidvm-data-seed.py's
+            # shutil.copytree refuses a dangling link ("No such file or directory:
+            # tree/scripts/add-ownervisor-data.py", run 48313201291). Dereference them here,
+            # where droidvm/scripts/<name>.py is still beside the link.
+            cp -RL droidvm/ipados27/scripts/. "$TREE/scripts/"
             ls "$TREE/scripts" | grep -E 'prepare-owner-data-fixture|seed-data-(grow|skip-setup|prefs)' | sort
+            if find "$TREE/scripts" -xtype l -print -quit | grep -q .; then
+              echo "::error title=seed tree:: a dangling symlink survived into $TREE/scripts"; exit 1
+            fi
             rm -rf /tmp/droidvm27-seed-*
             echo "--- seed ${GIB} GiB ---"
             # tee swallows the exit status; the pipeline form plus pipefail keeps it.
@@ -174,9 +195,17 @@ jobs:
                  --gib "$GIB" --packer "$PACKER" 2>&1 | tee "$OUT/seed-${GIB}g.log"; then
               echo "::warning title=retry:: ${GIB} GiB failed unprivileged, retrying under sudo"
               rm -rf /tmp/droidvm27-seed-* "$TREE/build/droidvm-data-$OS_BUILD"
-              sudo -E "$(command -v python3)" droidvm/ipados27/scripts/build-droidvm-data-seed.py \
-                --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
-                --gib "$GIB" --packer "$PACKER" 2>&1 | tee -a "$OUT/seed-${GIB}g.log"
+              if ! sudo -E "$(command -v python3)" droidvm/ipados27/scripts/build-droidvm-data-seed.py \
+                   --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
+                   --gib "$GIB" --packer "$PACKER" 2>&1 | tee -a "$OUT/seed-${GIB}g.log"; then
+                echo "::error title=seed:: ${GIB} GiB failed twice; see $OUT/seed-${GIB}g.log"
+                continue
+              fi
+            fi
+            # The one file the ESP will carry; without it this size did not deliver.
+            if [ ! -f "$TREE/build/droidvm-data-$OS_BUILD/data-${GIB}g-skip.dbr" ]; then
+              echo "::error title=skip:: ${GIB} GiB produced no data-${GIB}g-skip.dbr"
+              continue
             fi
             mkdir -p "$OUT/${GIB}g"
             cp "$TREE/build/droidvm-data-$OS_BUILD"/*.dbr "$OUT/${GIB}g/"
@@ -201,6 +230,7 @@ jobs:
           done
           {
             for GIB in $GIBS; do
+              [ -d "$OUT/${GIB}g" ] || continue
               echo "== ${GIB} GiB"
               cat "$OUT/${GIB}g/seed.json"
               for f in "$OUT/${GIB}g"/*.dbr; do
@@ -208,6 +238,117 @@ jobs:
               done
             done
           } | tee "$OUT/inputs.txt"
+          if [ ! -f "$OUT/${PRIMARY_GIB}g/data-${PRIMARY_GIB}g-skip.dbr" ]; then
+            echo "::error title=primary:: the primary ${PRIMARY_GIB} GiB skip seed was not produced"
+            exit 1
+          fi
+      # The hard check. Not "the file is the right size" but "Setup is already done inside it":
+      # seed-data-skip-setup.py (the file board.toml names as skip_setup_tool) merges
+      #   /private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist
+      #     SetupDone true, SetupFinishedAllSteps true, SetupVersion 11, daemonizeNeedsToRun false
+      #   .../com.apple.purplebuddy.notbackedup.plist   the mini-buddy flags false
+      #   .../com.apple.migration.plist                 LastSystemVersion = --build
+      #   .../com.apple.springboard.plist               BKNoWatchdogs, FBLaunchWatchdogExceptions
+      #   .../com.apple.managedconfiguration.notbackedup.plist
+      # Those plists are read back out of the APFS volume inside the packed DBRDISK1 image here:
+      # of the seed the skip step was applied to (data-<gib>g.dbr, which must NOT carry
+      # SetupDone) and of the one the ESP will carry (data-<gib>g-skip.dbr, which must).
+      - name: Prove Setup is skipped
+        if: always()
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/out"
+          FAILED=0
+          PACKER="$PWD/UniXNU-seed/drivers/DarwinBoot/Test"
+          cat > "$RUNNER_TEMP/probe_seed.py" <<'PY'
+          import json, plistlib, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[2])
+          import packed_ramdisk
+          dbr, names = Path(sys.argv[1]), sys.argv[3:]
+          blob = dbr.read_bytes()
+          logical, extents = packed_ramdisk.regions(blob)
+          tmp = Path(tempfile.mkdtemp(prefix='probe-seed-'))
+          raw, mount = tmp / 'seed.raw', tmp / 'mount'
+          mount.mkdir()
+          with raw.open('wb') as handle:
+              handle.truncate(logical)
+              for offset, data in extents:
+                  handle.seek(offset)
+                  handle.write(data)
+          attached = subprocess.run(
+              ['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage', '-readonly',
+               '-nobrowse', '-owners', 'off', '-mountpoint', str(mount), str(raw)],
+              check=True, capture_output=True, text=True).stdout
+          device = next(line.split()[0] for line in attached.splitlines() if line.startswith('/dev/disk'))
+          plists = {}
+          try:
+              for name in names:
+                  relative = 'mobile/Library/Preferences/%s.plist' % name
+                  path = mount / relative
+                  plists[name] = dict(plist='/private/var/' + relative, present=path.is_file(),
+                                      values=plistlib.loads(path.read_bytes()) if path.is_file() else None)
+          finally:
+              subprocess.run(['hdiutil', 'detach', device], check=False, capture_output=True)
+          print(json.dumps(dict(seed=dbr.name, logical=logical, extents=len(extents), plists=plists),
+                           indent=2, default=str))
+          PY
+          # The implementation the values come from, so the check is not a guess about them.
+          for line in $(grep -n "SetupDone\|SetupVersion\|LastSystemVersion\|daemonizeNeedsToRun" UniXNU-seed/scripts/seed-data-skip-setup.py | cut -d: -f1 | head -8); do
+            sed -n "${line}p" UniXNU-seed/scripts/seed-data-skip-setup.py
+          done
+          grep -n "newfs_apfs" UniXNU-seed/scripts/prepare-owner-data-fixture.py
+          grep -n "case-sensitive --expanded-records\|expanded-records" "$OUT"/seed-*.log | head -4
+          echo "=============================================================="
+          for GIB in $GIBS; do
+            D="$OUT/${GIB}g"
+            [ -f "$D/data-${GIB}g-skip.dbr" ] || { echo "--- ${GIB} GiB: no skip seed, not checked"; continue; }
+            echo "===== ${GIB} GiB ====="
+            python3 "$RUNNER_TEMP/probe_seed.py" "$D/data-${GIB}g.dbr" "$PACKER" \
+              com.apple.purplebuddy com.apple.migration > "$D/before.json" || true
+            python3 "$RUNNER_TEMP/probe_seed.py" "$D/data-${GIB}g-skip.dbr" "$PACKER" \
+              com.apple.purplebuddy com.apple.purplebuddy.notbackedup com.apple.migration \
+              com.apple.springboard > "$D/after.json" || true
+            echo "--- before (data-${GIB}g.dbr, the base the skip step was applied to)"; cat "$D/before.json" 2>/dev/null
+            echo "--- after (data-${GIB}g-skip.dbr, the one the ESP carries)"; cat "$D/after.json" 2>/dev/null
+            if ! python3 - "$D/before.json" "$D/after.json" "$GIB" "$OS_BUILD" <<'PY'
+          import json, sys
+          gib, build = sys.argv[3], sys.argv[4]
+          def load(path):
+              try:
+                  return json.load(open(path))['plists']
+              except Exception as error:
+                  sys.exit('%s: %s (the probe above did not run)' % (path, error))
+          def values(plists, name):
+              return (plists.get(name) or {}).get('values') or {}
+          before, after = load(sys.argv[1]), load(sys.argv[2])
+          assert values(before, 'com.apple.purplebuddy').get('SetupDone') is not True, (
+              'the base %s GiB seed already says Setup is done: the skip step proves nothing' % gib)
+          buddy = values(after, 'com.apple.purplebuddy')
+          assert buddy.get('SetupDone') is True, (
+              '/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist: no SetupDone')
+          assert buddy.get('SetupFinishedAllSteps') is True, 'SetupFinishedAllSteps'
+          assert buddy.get('SetupVersion') == 11, 'SetupVersion %r != 11' % (buddy.get('SetupVersion'),)
+          assert buddy.get('daemonizeNeedsToRun') is False, 'daemonizeNeedsToRun'
+          assert values(after, 'com.apple.migration').get('LastSystemVersion') == build, (
+              'com.apple.migration LastSystemVersion %r != %r' % (
+                  values(after, 'com.apple.migration').get('LastSystemVersion'), build))
+          flags = values(after, 'com.apple.purplebuddy.notbackedup')
+          assert flags and all(v is False for v in flags.values()), 'mini-buddy flags %r' % (flags,)
+          print('OK %s GiB: com.apple.purplebuddy.plist SetupDone=%r SetupFinishedAllSteps=%r '
+                'SetupVersion=%r daemonizeNeedsToRun=%r' % (
+                    gib, buddy['SetupDone'], buddy['SetupFinishedAllSteps'],
+                    buddy['SetupVersion'], buddy['daemonizeNeedsToRun']))
+          print('OK %s GiB: com.apple.migration.plist LastSystemVersion=%r' % (
+              gib, values(after, 'com.apple.migration')['LastSystemVersion']))
+          PY
+            then
+              echo "::error title=setup-skip:: the ${GIB} GiB seed does not prove Setup is done"
+              FAILED=1
+            fi
+          done
+          exit $FAILED
       - name: What came out
         if: always()
         run: |
@@ -231,6 +372,9 @@ jobs:
             echo '--- sizes ---'; echo "$GIBS"
             echo '--- inputs / sha256 ---'; cat "$OUT/inputs.txt" 2>/dev/null
             echo '--- seed.json ---'; for d in "$OUT"/*g; do echo "[$d]"; cat "$d/seed.json" 2>/dev/null; done
+            echo '--- setup-skip evidence ---'; for d in "$OUT"/*g; do
+              echo "[$d]"; echo '[before]'; cat "$d/before.json" 2>/dev/null; echo '[after]'; cat "$d/after.json" 2>/dev/null
+            done
             echo '--- logs (tail) ---'; for l in "$OUT"/seed-*.log; do echo "[$l]"; tail -30 "$l" 2>/dev/null; done
             echo '--- artefacts ---'; ls -lR "$OUT" 2>/dev/null
           } > self/status/ios16-5-data-last.txt
@@ -248,7 +392,7 @@ jobs:
           name: ios16-data-seed
           path: |
             ${{ runner.temp }}/out/*g/*.dbr
-            ${{ runner.temp }}/out/*g/seed.json
+            ${{ runner.temp }}/out/*g/*.json
             ${{ runner.temp }}/out/inputs.txt
             ${{ runner.temp }}/out/*.log
           if-no-files-found: warn
