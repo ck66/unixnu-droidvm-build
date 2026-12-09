@@ -1,23 +1,35 @@
 name: build data seed (ios16.5)
 
 # Payloads/scratch-data.img for the iOS 16.5 (20F66) guest: one APFS container holding the
-# OS volume's initial /private/var, zero-page packed in DarwinBoot's DBRDISK1 form. DarwinBoot
-# expands it and the guest mounts it at /private/var; without it tzinit fails EROFS and the
-# boot dies with "boot task failure: tzinit".
+# OS volume's initial /private/var, zero-page packed in DarwinBoot's DBRDISK1 form (not
+# compressed: only the nonzero pages travel and DarwinBoot expands them again at boot).
+# DarwinBoot hands it over as the packed ram disk and the guest's apfs mounts it at
+# /private/var; without it launchd's tzinit fails EROFS and the boot dies with
+# "boot task failure: tzinit".
 #
-# The recipe is Asultop/UniXNU-NX769J's (.github/workflows/data-seed.yml + scripts/build-data-seed.py),
-# vendored into scripts/build-data-seed.py: same SoC (SM8650), same OS (16.5 / 20F66) and same
-# identity (iPhone10,3), and its port already boots with the seed it builds. UniXNU's own
-# prepare-owner-data-fixture.py is not used: it refuses any OS mount whose sbin/launchd is not
-# the iPadOS 17.7.11 image it is pinned to. Nothing here needs a signing key or certificate --
-# the seed is an APFS container of plain files, and the trust cache / owner policy live in the
-# other payloads.
+# This board is droidvm (crosvm, three virtio disks), so the seed is made by droidvm's own
+# chain and not by a bare-metal board's: ipados27/scripts/build-droidvm-data-seed.py from
+# Droid-VM/UniXNU-droidvm, the producer of board.toml's
+#   skip_setup_tool = "scripts/seed-data-skip-setup.py"
+#   --data-ramdisk <tree>/build/droidvm-data-<build>/data-<gib>g-skip.dbr
+# It runs the fork's scripts/prepare-owner-data-fixture.py (32 MiB APFS OwnerData volume
+# with newfs_apfs -e -x: case-sensitive, and with APFS expanded records -- without -x APFS
+# refuses to mark SplashBoard's compressed app snapshots purgeable, SplashBoard drops every
+# one it cannot mark and the app switcher shows blank cards), DarwinBoot's packed_ramdisk,
+# seed-data-grow.py --volatile --gib N, seed-data-skip-setup.py --build=20F66 (Setup
+# marked done: no Hello pane) and seed-data-prefs.py.
 #
-# The container is created at its final size, 1024 MiB, which is the logical size of the seed
-# already in the ESP (DBRDISK1 header: logical 1073741824, 7 extents, 1,237,136 encoded bytes).
-# The restore image is not redistributable: UniXNU reads the zip directory and the one member
-# it needs (096-04088-077.dmg) with HTTP range requests, and the member is verified against
-# Apple's published hash before anything is mounted.
+# Two container sizes are built, because the size is the one thing the loader can refuse:
+#   2 GiB -- the size droidvm's own chain asks for (NativeRamBlock serves at most 2 GiB
+#            from RAM). This repository's earlier 16.7.16 board saw a grown container
+#            refused with "Bad Buffer Size", so 2 GiB is the primary and 1 GiB the fallback
+#   1 GiB -- the logical size of the seed the ESP carries today, known to boot here.
+# Both are volatile seeds (no persistent Data store), so the guest starts from this tree.
+#
+# Nothing here needs a signing key or certificate: the seed is an APFS volume of plain
+# files. The restore image is not redistributable, so UniXNU reads the zip directory and the
+# one member it needs (096-04088-077.dmg) with HTTP range requests and the member is
+# verified against Apple's published hash before anything is mounted.
 on:
   workflow_dispatch:
     inputs:
@@ -25,22 +37,32 @@ on:
         default: 56023cdc363249d201328e9e147f7b05690eba4e
       device_ref:
         default: b8e5279d6c34a2aed8d72d4ec07ffdc5c2e6cb13
-      size_mib:
-        default: "1024"
+      seed_unixnu_ref:
+        default: 8789b8d36e85a3fe543446b911ef338598319ebf
+      seed_device_ref:
+        default: 283f251a9d14227f4e773e7b7396e81b1ee91df2
+      gibs:
+        default: "2 1"
   push:
     paths:
       - 'trigger-data-ios16-5/**'
       - '.github/workflows/build-data-ios16-5.yml'
-      - 'scripts/build-data-seed.py'
 permissions:
   contents: write
 env:
   BOARD: ios16
+  # The board's own pins: the unixnu that fetches the OS member for this board, and the
+  # device repository make-board.py installs.
   UNIXNU_REF: ${{ inputs.unixnu_ref || '56023cdc363249d201328e9e147f7b05690eba4e' }}
   DEVICE_REF: ${{ inputs.device_ref || 'b8e5279d6c34a2aed8d72d4ec07ffdc5c2e6cb13' }}
-  SIZE_MIB: ${{ inputs.size_mib || '1024' }}
-  # The 16.5 IPSW as a whole hashes to c1091c40... (download/SOURCES.md); the OS member inside
-  # it is the one this job pulls, so it carries its own pin. A mismatch stops before mounting.
+  # The refs that carry the droidvm seed chain: the fork's prepare-owner-data-fixture.py
+  # (--launchd-sha256 --case-sensitive --expanded-records) and ipados27/scripts.
+  SEED_UNIXNU_REF: ${{ inputs.seed_unixnu_ref || '8789b8d36e85a3fe543446b911ef338598319ebf' }}
+  SEED_DEVICE_REF: ${{ inputs.seed_device_ref || '283f251a9d14227f4e773e7b7396e81b1ee91df2' }}
+  GIBS: ${{ inputs.gibs || '2 1' }}
+  OS_BUILD: 20F66
+  # The 16.5 IPSW as a whole hashes to c1091c40... (download/SOURCES.md); the OS member
+  # inside it is the one this job pulls, so it carries its own pin.
   OS_MEMBER: 096-04088-077.dmg
   OS_MEMBER_SHA256: 64354ba3475d3c34d6fc531f75585a7b24af0fdb7a3a8a2bdf95c7f351a3f290
 defaults:
@@ -49,24 +71,38 @@ defaults:
 jobs:
   seed:
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
           path: self
+      # The seed chain's own refs first: it is the part that has to work.
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/UniXNU
+          ref: ${{ env.SEED_UNIXNU_REF }}
+          path: UniXNU-seed
+          persist-credentials: false
+      - name: Fetch the DarwinBoot submodule
+        run: |
+          set -euo pipefail
+          # Only DarwinBoot is needed, and it is a submodule rather than part of the tree:
+          # Test/packed_ramdisk.py is the DBRDISK1 writer both the fixture and the grow /
+          # skip-setup steps pack with.
+          git -C UniXNU-seed submodule update --init --depth 1 drivers/DarwinBoot
+          ls -l UniXNU-seed/drivers/DarwinBoot/Test/packed_ramdisk.py
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/UniXNU-droidvm
+          ref: ${{ env.SEED_DEVICE_REF }}
+          path: droidvm
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: Droid-VM/UniXNU
           ref: ${{ env.UNIXNU_REF }}
           path: UniXNU
           persist-credentials: false
-      # Only DarwinBoot is needed, and it is a submodule rather than part of the tree. Its
-      # Test/packed_ramdisk.py is the DBRDISK1 writer; nothing else is worth fetching.
-      - name: Fetch the DarwinBoot submodule
-        run: |
-          set -euo pipefail
-          git -C UniXNU submodule update --init --depth 1 drivers/DarwinBoot
-          ls -l UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py
       - uses: actions/checkout@v4
         with:
           repository: Droid-VM/UniXNU-droidvm
@@ -100,76 +136,90 @@ jobs:
             exit 1
           fi
           echo "$OS_MEMBER_SHA256  $DMG" | shasum -a 256 -c -
-      - name: Mount the OS volume read-only
-        working-directory: UniXNU
-        run: |
-          set -euo pipefail
-          DMG=$(find out -name "${{ env.OS_MEMBER }}" | head -1)
-          MNT="$RUNNER_TEMP/os-mount"
-          rm -rf "$MNT"; mkdir -p "$MNT"
-          hdiutil attach -readonly -nobrowse -owners off -mountpoint "$MNT" "$DMG" || {
-            echo '--- hdiutil attach failed, retrying as a raw disk image ---'
-            hdiutil attach -imagekey diskimage-class=CRawDiskImage -readonly -nobrowse -owners off \
-              -mountpoint "$MNT" "$DMG"
-          }
-          ls "$MNT" | head -20
-          echo '--- launchd ---'; ls -l "$MNT/sbin/launchd"
-          echo '--- private/var ---'; ls "$MNT/private/var" | head -20
-          echo "MNT=$MNT" >> "$GITHUB_ENV"
+          ls -l "$DMG.json"
+          # Where the cache keeps the member: build-droidvm-data-seed.py looks for the dmg
+          # and the <name>.dmg.json record the fetch writes beside it.
+          echo "IPSW_DIR=$(cd "$(dirname "$DMG")" && pwd)" >> "$GITHUB_ENV"
       - name: Make the Data seed
-        id: seed
+        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
-          mkdir -p "$OUT"
-          python3 self/scripts/build-data-seed.py \
-            --os-mount "$MNT" \
-            --output "$OUT/scratch-data.img" \
-            --size-mib "$SIZE_MIB" \
-            --unixnu UniXNU \
-            --work "$RUNNER_TEMP/seed-work" 2>&1 | tee "$OUT/build-data-seed.log"
-          # DarwinBoot reads the DBRDISK1 header and nothing else before expanding: check magic,
-          # version, page size and the logical size the container was created at. Regions are
-          # validated by packed_ramdisk.pack() when it wrote the file.
-          python3 - "$OUT/scratch-data.img" "$SIZE_MIB" <<'PYEOF'
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          IPSW="$IPSW_DIR"
+          PACKER="$PWD/UniXNU-seed/drivers/DarwinBoot/Test"
+          # The profile is all build-droidvm-data-seed.py reads from it: the OS member's pin
+          # (it looks for the <member>.dmg.json the fetch above wrote) and the build id that
+          # names the output directory and goes into seed-data-skip-setup.py --build.
+          PROFILE="$RUNNER_TEMP/ios-16.5-20F66.toml"
+          cat > "$PROFILE" <<EOF
+          [root]
+          os_image_sha256 = "$OS_MEMBER_SHA256"
+          [ipsw]
+          build = "$OS_BUILD"
+          EOF
+          for GIB in $GIBS; do
+            TREE="$RUNNER_TEMP/tree-${GIB}g"
+            # The script copies TREE/scripts into its scratch tree; the real build tree's
+            # scripts are UniXNU's with the device repository's (and ipados27's) laid over.
+            rm -rf "$TREE"; mkdir -p "$TREE/scripts" "$TREE/build"
+            cp -R UniXNU-seed/scripts/. "$TREE/scripts/"
+            cp -R droidvm/scripts/. "$TREE/scripts/"
+            cp -R droidvm/ipados27/scripts/. "$TREE/scripts/"
+            ls "$TREE/scripts" | grep -E 'prepare-owner-data-fixture|seed-data-(grow|skip-setup|prefs)' | sort
+            rm -rf /tmp/droidvm27-seed-*
+            echo "--- seed ${GIB} GiB ---"
+            # tee swallows the exit status; the pipeline form plus pipefail keeps it.
+            if ! python3 droidvm/ipados27/scripts/build-droidvm-data-seed.py \
+                 --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
+                 --gib "$GIB" --packer "$PACKER" 2>&1 | tee "$OUT/seed-${GIB}g.log"; then
+              echo "::warning title=retry:: ${GIB} GiB failed unprivileged, retrying under sudo"
+              rm -rf /tmp/droidvm27-seed-* "$TREE/build/droidvm-data-$OS_BUILD"
+              sudo -E "$(command -v python3)" droidvm/ipados27/scripts/build-droidvm-data-seed.py \
+                --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
+                --gib "$GIB" --packer "$PACKER" 2>&1 | tee -a "$OUT/seed-${GIB}g.log"
+            fi
+            mkdir -p "$OUT/${GIB}g"
+            cp "$TREE/build/droidvm-data-$OS_BUILD"/*.dbr "$OUT/${GIB}g/"
+            cp "$TREE/build/droidvm-data-$OS_BUILD/seed.json" "$OUT/${GIB}g/"
+            # DarwinBoot reads the DBRDISK1 header before it expands anything: magic, version,
+            # page size and the logical size that must be the container askey for. Above
+            # 256 MiB of encoded bytes RamdiskLayout refuses the disk outright.
+            python3 - "$OUT/${GIB}g" "$GIB" <<'PYEOF'
           import struct, sys
-          blob = open(sys.argv[1], 'rb').read()
-          magic, version, page, logical, count = struct.unpack_from('<8sIIQQ', blob)
-          want = int(sys.argv[2]) * 1024 * 1024
-          print('magic %r version %d page %d logical %d extents %d encoded %d' %
-                (magic, version, page, logical, count, len(blob)))
-          assert magic == b'DBRDISK1' and version == 1 and page == 4096, 'not a DBRDISK1 disk'
-          assert logical == want, f'logical {logical} != {want}'
-          assert 0 < count <= 65536, 'no extents'
+          from pathlib import Path
+          out, gib = Path(sys.argv[1]), int(sys.argv[2])
+          for path in sorted(out.glob('*.dbr')):
+              blob = path.read_bytes()
+              magic, version, page, logical, count = struct.unpack_from('<8sIIQQ', blob)
+              print('%-22s %9d bytes  magic=%r version=%d page=%d logical=%d extents=%d'
+                    % (path.name, len(blob), magic, version, page, logical, count))
+              assert magic == b'DBRDISK1' and version == 1 and page == 4096, 'not a DBRDISK1 disk'
+              assert len(blob) <= 256 * 1024 * 1024, 'encoded seed exceeds DarwinBoot 256 MiB'
+              if path.name.endswith('-skip.dbr'):
+                  assert logical == gib * 1024 ** 3, 'skip seed logical %d != %d GiB' % (logical, gib)
           PYEOF
+          done
           {
-            echo "device $(git -C UniXNU-droidvm rev-parse HEAD)"
-            echo "unixnu $(git -C UniXNU rev-parse HEAD)"
-            echo "size_mib $SIZE_MIB"
-            echo "os_member $OS_MEMBER"
-            echo "os_member_sha256 $OS_MEMBER_SHA256"
-            shasum -a 256 "$OUT/scratch-data.img"
-            stat -f%z "$OUT/scratch-data.img"
+            for GIB in $GIBS; do
+              echo "== ${GIB} GiB"
+              cat "$OUT/${GIB}g/seed.json"
+              for f in "$OUT/${GIB}g"/*.dbr; do
+                echo "$(shasum -a 256 "$f" | cut -d' ' -f1)  $(basename "$f")  $(stat -f%z "$f") bytes"
+              done
+            done
           } | tee "$OUT/inputs.txt"
-      - name: Unmount the OS volume
-        if: always()
-        run: hdiutil detach "$RUNNER_TEMP/os-mount" -force || true
       - name: What came out
         if: always()
         run: |
           set +e
           OUT="$RUNNER_TEMP/out"
-          ls -l "$OUT" 2>/dev/null
-          F="$OUT/scratch-data.img"
-          if [ -f "$F" ]; then
-            echo "size: $(stat -f%z "$F") bytes"
-            echo "--- first 64 bytes ---"
-            od -An -tx1 -N64 "$F"
-            echo "--- header ---"
-            xxd -l 32 "$F"
-            shasum -a 256 "$F"
-          fi
-          cat "$OUT/scratch-data.img.json" 2>/dev/null
+          ls -lR "$OUT" 2>/dev/null | head -40
+          for f in "$OUT"/*g/*.dbr; do
+            [ -f "$f" ] || continue
+            echo "--- $f ($(stat -f%z "$f") bytes)"
+            xxd -l 48 "$f"
+          done
+          hdiutil info | grep -E 'image-path|/dev/disk' | head -10
       - name: Publish the last diagnostics into the status branch
         if: always()
         run: |
@@ -178,11 +228,11 @@ jobs:
           mkdir -p self/status
           {
             echo "run $GITHUB_RUN_ID"
-            echo '--- inputs ---'; cat "$OUT/inputs.txt" 2>/dev/null
-            echo '--- seed report ---'; cat "$OUT/scratch-data.img.json" 2>/dev/null
-            echo '--- build log (tail) ---'; tail -40 "$OUT/build-data-seed.log" 2>/dev/null
-            echo '--- artefacts ---'; ls -l "$OUT" 2>/dev/null
-            [ -f "$OUT/scratch-data.img" ] && { od -An -tx1 -N64 "$OUT/scratch-data.img"; shasum -a 256 "$OUT/scratch-data.img"; }
+            echo '--- sizes ---'; echo "$GIBS"
+            echo '--- inputs / sha256 ---'; cat "$OUT/inputs.txt" 2>/dev/null
+            echo '--- seed.json ---'; for d in "$OUT"/*g; do echo "[$d]"; cat "$d/seed.json" 2>/dev/null; done
+            echo '--- logs (tail) ---'; for l in "$OUT"/seed-*.log; do echo "[$l]"; tail -30 "$l" 2>/dev/null; done
+            echo '--- artefacts ---'; ls -lR "$OUT" 2>/dev/null
           } > self/status/ios16-5-data-last.txt
           cp self/status/ios16-5-data-last.txt "self/status/ios16-5-data-$GITHUB_RUN_ID.txt"
           git -C self config user.email 'action@users.noreply.github.com'
@@ -197,8 +247,8 @@ jobs:
         with:
           name: ios16-data-seed
           path: |
-            ${{ runner.temp }}/out/scratch-data.img
-            ${{ runner.temp }}/out/scratch-data.img.json
+            ${{ runner.temp }}/out/*g/*.dbr
+            ${{ runner.temp }}/out/*g/seed.json
             ${{ runner.temp }}/out/inputs.txt
             ${{ runner.temp }}/out/*.log
           if-no-files-found: warn
