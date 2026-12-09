@@ -1,0 +1,204 @@
+name: build data seed (ios16.5)
+
+# Payloads/scratch-data.img for the iOS 16.5 (20F66) guest: one APFS container holding the
+# OS volume's initial /private/var, zero-page packed in DarwinBoot's DBRDISK1 form. DarwinBoot
+# expands it and the guest mounts it at /private/var; without it tzinit fails EROFS and the
+# boot dies with "boot task failure: tzinit".
+#
+# The recipe is Asultop/UniXNU-NX769J's (.github/workflows/data-seed.yml + scripts/build-data-seed.py),
+# vendored into scripts/build-data-seed.py: same SoC (SM8650), same OS (16.5 / 20F66) and same
+# identity (iPhone10,3), and its port already boots with the seed it builds. UniXNU's own
+# prepare-owner-data-fixture.py is not used: it refuses any OS mount whose sbin/launchd is not
+# the iPadOS 17.7.11 image it is pinned to. Nothing here needs a signing key or certificate --
+# the seed is an APFS container of plain files, and the trust cache / owner policy live in the
+# other payloads.
+#
+# The container is created at its final size, 1024 MiB, which is the logical size of the seed
+# already in the ESP (DBRDISK1 header: logical 1073741824, 7 extents, 1,237,136 encoded bytes).
+# The restore image is not redistributable: UniXNU reads the zip directory and the one member
+# it needs (096-04088-077.dmg) with HTTP range requests, and the member is verified against
+# Apple's published hash before anything is mounted.
+on:
+  workflow_dispatch:
+    inputs:
+      unixnu_ref:
+        default: 56023cdc363249d201328e9e147f7b05690eba4e
+      device_ref:
+        default: b8e5279d6c34a2aed8d72d4ec07ffdc5c2e6cb13
+      size_mib:
+        default: "1024"
+  push:
+    paths:
+      - 'trigger-data-ios16-5/**'
+      - '.github/workflows/build-data-ios16-5.yml'
+      - 'scripts/build-data-seed.py'
+permissions:
+  contents: write
+env:
+  BOARD: ios16
+  UNIXNU_REF: ${{ inputs.unixnu_ref || '56023cdc363249d201328e9e147f7b05690eba4e' }}
+  DEVICE_REF: ${{ inputs.device_ref || 'b8e5279d6c34a2aed8d72d4ec07ffdc5c2e6cb13' }}
+  SIZE_MIB: ${{ inputs.size_mib || '1024' }}
+  # The 16.5 IPSW as a whole hashes to c1091c40... (download/SOURCES.md); the OS member inside
+  # it is the one this job pulls, so it carries its own pin. A mismatch stops before mounting.
+  OS_MEMBER: 096-04088-077.dmg
+  OS_MEMBER_SHA256: 64354ba3475d3c34d6fc531f75585a7b24af0fdb7a3a8a2bdf95c7f351a3f290
+defaults:
+  run:
+    shell: bash
+jobs:
+  seed:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: self
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/UniXNU
+          ref: ${{ env.UNIXNU_REF }}
+          path: UniXNU
+          persist-credentials: false
+      # Only DarwinBoot is needed, and it is a submodule rather than part of the tree. Its
+      # Test/packed_ramdisk.py is the DBRDISK1 writer; nothing else is worth fetching.
+      - name: Fetch the DarwinBoot submodule
+        run: |
+          set -euo pipefail
+          git -C UniXNU submodule update --init --depth 1 drivers/DarwinBoot
+          ls -l UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py
+      - uses: actions/checkout@v4
+        with:
+          repository: Droid-VM/UniXNU-droidvm
+          ref: ${{ env.DEVICE_REF }}
+          path: UniXNU-droidvm
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the iOS 16 board
+        run: |
+          set -euo pipefail
+          python3 self/boards/ios16/make-board.py UniXNU-droidvm
+          cp self/boards/ios16/configs/ios16_defconfig UniXNU-droidvm/configs/ios16_defconfig
+          grep -n -E '^(url|product|version|build|device_class|chip_id|board_id|fetch) ' UniXNU-droidvm/board.toml | head -10
+      - name: Fetch the OS volume and verify it
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP" || true
+          ./unixnu defconfig ios16_defconfig -D ../UniXNU-droidvm 2>&1 | tail -5
+          # Reads the zip directory and this one member over HTTP range requests; the whole
+          # 6.2 GB restore image never lands on the runner.
+          ./unixnu ipsw fetch OS 2>&1 | tail -5
+          DMG=$(find out -name "${{ env.OS_MEMBER }}" | head -1)
+          echo "dmg: $DMG ($(stat -f%z "$DMG") bytes)"
+          ACTUAL=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
+          echo "sha256: $ACTUAL"
+          if [ "$ACTUAL" != "$OS_MEMBER_SHA256" ]; then
+            echo "::error title=OS volume:: ${{ env.OS_MEMBER }} hashes to $ACTUAL, not $OS_MEMBER_SHA256"
+            exit 1
+          fi
+          echo "$OS_MEMBER_SHA256  $DMG" | shasum -a 256 -c -
+      - name: Mount the OS volume read-only
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          DMG=$(find out -name "${{ env.OS_MEMBER }}" | head -1)
+          MNT="$RUNNER_TEMP/os-mount"
+          rm -rf "$MNT"; mkdir -p "$MNT"
+          hdiutil attach -readonly -nobrowse -owners off -mountpoint "$MNT" "$DMG" || {
+            echo '--- hdiutil attach failed, retrying as a raw disk image ---'
+            hdiutil attach -imagekey diskimage-class=CRawDiskImage -readonly -nobrowse -owners off \
+              -mountpoint "$MNT" "$DMG"
+          }
+          ls "$MNT" | head -20
+          echo '--- launchd ---'; ls -l "$MNT/sbin/launchd"
+          echo '--- private/var ---'; ls "$MNT/private/var" | head -20
+          echo "MNT=$MNT" >> "$GITHUB_ENV"
+      - name: Make the Data seed
+        id: seed
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          mkdir -p "$OUT"
+          python3 self/scripts/build-data-seed.py \
+            --os-mount "$MNT" \
+            --output "$OUT/scratch-data.img" \
+            --size-mib "$SIZE_MIB" \
+            --unixnu UniXNU \
+            --work "$RUNNER_TEMP/seed-work" 2>&1 | tee "$OUT/build-data-seed.log"
+          # DarwinBoot reads the DBRDISK1 header and nothing else before expanding: check magic,
+          # version, page size and the logical size the container was created at. Regions are
+          # validated by packed_ramdisk.pack() when it wrote the file.
+          python3 - "$OUT/scratch-data.img" "$SIZE_MIB" <<'PYEOF'
+          import struct, sys
+          blob = open(sys.argv[1], 'rb').read()
+          magic, version, page, logical, count = struct.unpack_from('<8sIIQQ', blob)
+          want = int(sys.argv[2]) * 1024 * 1024
+          print('magic %r version %d page %d logical %d extents %d encoded %d' %
+                (magic, version, page, logical, count, len(blob)))
+          assert magic == b'DBRDISK1' and version == 1 and page == 4096, 'not a DBRDISK1 disk'
+          assert logical == want, f'logical {logical} != {want}'
+          assert 0 < count <= 65536, 'no extents'
+          PYEOF
+          {
+            echo "device $(git -C UniXNU-droidvm rev-parse HEAD)"
+            echo "unixnu $(git -C UniXNU rev-parse HEAD)"
+            echo "size_mib $SIZE_MIB"
+            echo "os_member $OS_MEMBER"
+            echo "os_member_sha256 $OS_MEMBER_SHA256"
+            shasum -a 256 "$OUT/scratch-data.img"
+            stat -f%z "$OUT/scratch-data.img"
+          } | tee "$OUT/inputs.txt"
+      - name: Unmount the OS volume
+        if: always()
+        run: hdiutil detach "$RUNNER_TEMP/os-mount" -force || true
+      - name: What came out
+        if: always()
+        run: |
+          set +e
+          OUT="$RUNNER_TEMP/out"
+          ls -l "$OUT" 2>/dev/null
+          F="$OUT/scratch-data.img"
+          if [ -f "$F" ]; then
+            echo "size: $(stat -f%z "$F") bytes"
+            echo "--- first 64 bytes ---"
+            od -An -tx1 -N64 "$F"
+            echo "--- header ---"
+            xxd -l 32 "$F"
+            shasum -a 256 "$F"
+          fi
+          cat "$OUT/scratch-data.img.json" 2>/dev/null
+      - name: Publish the last diagnostics into the status branch
+        if: always()
+        run: |
+          set +e
+          OUT="$RUNNER_TEMP/out"
+          mkdir -p self/status
+          {
+            echo "run $GITHUB_RUN_ID"
+            echo '--- inputs ---'; cat "$OUT/inputs.txt" 2>/dev/null
+            echo '--- seed report ---'; cat "$OUT/scratch-data.img.json" 2>/dev/null
+            echo '--- build log (tail) ---'; tail -40 "$OUT/build-data-seed.log" 2>/dev/null
+            echo '--- artefacts ---'; ls -l "$OUT" 2>/dev/null
+            [ -f "$OUT/scratch-data.img" ] && { od -An -tx1 -N64 "$OUT/scratch-data.img"; shasum -a 256 "$OUT/scratch-data.img"; }
+          } > self/status/ios16-5-data-last.txt
+          cp self/status/ios16-5-data-last.txt "self/status/ios16-5-data-$GITHUB_RUN_ID.txt"
+          git -C self config user.email 'action@users.noreply.github.com'
+          git -C self config user.name 'ios16.5 data seed'
+          git -C self checkout -q -B ios165-data-status
+          git -C self add status/
+          git -C self commit -m "status: ios16.5 data run $GITHUB_RUN_ID" || true
+          git -C self push --force origin ios165-data-status || true
+      - name: Keep the seed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-data-seed
+          path: |
+            ${{ runner.temp }}/out/scratch-data.img
+            ${{ runner.temp }}/out/scratch-data.img.json
+            ${{ runner.temp }}/out/inputs.txt
+            ${{ runner.temp }}/out/*.log
+          if-no-files-found: warn
