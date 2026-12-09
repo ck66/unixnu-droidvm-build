@@ -184,17 +184,26 @@ jobs:
             # where droidvm/scripts/<name>.py is still beside the link.
             cp -RL droidvm/ipados27/scripts/. "$TREE/scripts/"
             ls "$TREE/scripts" | grep -E 'prepare-owner-data-fixture|seed-data-(grow|skip-setup|prefs)' | sort
-            if find "$TREE/scripts" -xtype l -print -quit | grep -q .; then
-              echo "::error title=seed tree:: a dangling symlink survived into $TREE/scripts"; exit 1
+            # No dangling link may reach the script's copytree (macOS find has no -xtype).
+            dangling=$(find "$TREE/scripts" -type l | while read -r link; do [ -e "$link" ] || echo "$link"; done | head -3)
+            if [ -n "$dangling" ]; then
+              echo "::error title=seed tree:: dangling symlink(s) in $TREE/scripts: $dangling"; exit 1
             fi
-            rm -rf /tmp/droidvm27-seed-*
+            # build-droidvm-data-seed.py leaves the OS image attached at $SCRATCH/os-mount, and
+            # rm -rf refuses a mount point ("Device busy"), which set -e turns into the end of the
+            # step: run 48323848696 built the 2 GiB seed and then died here, before the 1 GiB
+            # fallback started. Detach first, and never let the cleanup end the step.
+            for scratch in /tmp/droidvm27-seed-*; do
+              if [ -d "$scratch/os-mount" ]; then hdiutil detach "$scratch/os-mount" >/dev/null 2>&1 || true; fi
+            done
+            rm -rf /tmp/droidvm27-seed-* || true
             echo "--- seed ${GIB} GiB ---"
             # tee swallows the exit status; the pipeline form plus pipefail keeps it.
             if ! python3 droidvm/ipados27/scripts/build-droidvm-data-seed.py \
                  --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
                  --gib "$GIB" --packer "$PACKER" 2>&1 | tee "$OUT/seed-${GIB}g.log"; then
               echo "::warning title=retry:: ${GIB} GiB failed unprivileged, retrying under sudo"
-              rm -rf /tmp/droidvm27-seed-* "$TREE/build/droidvm-data-$OS_BUILD"
+              rm -rf /tmp/droidvm27-seed-* "$TREE/build/droidvm-data-$OS_BUILD" || true
               if ! sudo -E "$(command -v python3)" droidvm/ipados27/scripts/build-droidvm-data-seed.py \
                    --tree "$TREE" --profile "$PROFILE" --ipsw "$IPSW" \
                    --gib "$GIB" --packer "$PACKER" 2>&1 | tee -a "$OUT/seed-${GIB}g.log"; then
