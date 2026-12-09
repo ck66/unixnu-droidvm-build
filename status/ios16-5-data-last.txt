@@ -1,0 +1,75 @@
+run 48309921155
+--- inputs ---
+device b8e5279d6c34a2aed8d72d4ec07ffdc5c2e6cb13
+unixnu 56023cdc363249d201328e9e147f7b05690eba4e
+size_mib 1024
+os_member 096-04088-077.dmg
+os_member_sha256 64354ba3475d3c34d6fc531f75585a7b24af0fdb7a3a8a2bdf95c7f351a3f290
+15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc  /Users/runner/work/_temp/out/scratch-data.img
+970864
+--- seed report ---
+{
+  "os_mount": "/Users/runner/work/_temp/os-mount",
+  "os_launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "volume_uuid": "7C91DC40-5F97-446D-9EC5-FAF403FCC0A2",
+  "size_mib": 1024,
+  "container_bytes": 1073741824,
+  "files": 36,
+  "file_bytes": 589907,
+  "skipped_dirs": [
+    "staged_system_apps"
+  ],
+  "output": "/Users/runner/work/_temp/out/scratch-data.img",
+  "output_sha256": "15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc",
+  "output_bytes": 970864,
+  "hardware_tested": false,
+  "bytes": 1073741824,
+  "sha256": "444ea6293f1cf3c5f9c020218d007a3826f9e97ef73e82eca117193c60e855ce",
+  "encoded_bytes": 970864,
+  "encoded_sha256": "15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc",
+  "packed": true
+}
+--- build log (tail) ---
+build-data-seed: checking /Users/runner/work/_temp/os-mount is an iOS OS volume
+build-data-seed: private/var holds 589907 bytes to copy; the container is 1073741824 bytes
+build-data-seed: creating a 1024 MiB APFS OwnerData volume at /Users/runner/work/_temp/seed-work/owner-data.cdr
+build-data-seed: copying private/var into the seed
+"disk4" ejected.
+build-data-seed: packing the seed
+{
+  "os_mount": "/Users/runner/work/_temp/os-mount",
+  "os_launchd_sha256": "4c61512d19b9a55a6ddad27e23b88fc5008fbf77d0c0b5e6bdd7c7d90cef3e06",
+  "volume_uuid": "7C91DC40-5F97-446D-9EC5-FAF403FCC0A2",
+  "size_mib": 1024,
+  "container_bytes": 1073741824,
+  "files": 36,
+  "file_bytes": 589907,
+  "skipped_dirs": [
+    "staged_system_apps"
+  ],
+  "output": "/Users/runner/work/_temp/out/scratch-data.img",
+  "output_sha256": "15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc",
+  "output_bytes": 970864,
+  "hardware_tested": false,
+  "bytes": 1073741824,
+  "sha256": "444ea6293f1cf3c5f9c020218d007a3826f9e97ef73e82eca117193c60e855ce",
+  "encoded_bytes": 970864,
+  "encoded_sha256": "15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc",
+  "packed": true
+}
+
+build-data-seed: /Users/runner/work/_temp/out/scratch-data.img (970864 bytes)
+  Data volume UUID 7C91DC40-5F97-446D-9EC5-FAF403FCC0A2
+  pass it as: ./unixnu build payload --data-ramdisk /Users/runner/work/_temp/out/scratch-data.img
+--- artefacts ---
+total 1928
+-rw-r--r--  1 runner  staff    1400 Dec  9 13:18 build-data-seed.log
+-rw-r--r--  1 runner  staff     339 Dec  9 13:18 inputs.txt
+-rw-r--r--  1 runner  staff  970864 Dec  9 13:18 scratch-data.img
+-rw-r--r--  1 runner  staff     782 Dec  9 13:18 scratch-data.img.json
+           44  42  52  44  49  53  4b  31  01  00  00  00  00  10  00  00
+           00  00  00  40  00  00  00  00  05  00  00  00  00  00  00  00
+           00  00  00  00  00  00  00  00  00  90  00  00  00  00  00  00
+           00  10  01  00  00  00  00  00  00  e0  00  00  00  00  00  00
+
+15f1a6b56d64dd1c85c29dfe066a48583e177595b462d9878a99397c8cb835dc  /Users/runner/work/_temp/out/scratch-data.img
