@@ -1,0 +1,122 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -229,6 +229,22 @@
+ __asm__(".globl _unixnu_boot_beacon");
+ __asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon, 64, 3");
+ 
++/*
++ * DroidVM dense boot beacon (round 20): eight more 64-bit slots, declared right behind the
++ * original array so the original symbol -- and therefore all eight of its slots -- keeps its
++ * address.  It fills the console_init() -> bsd_init() window that round 18 left blank, and
++ * carries the panic probe.
++ *
++ *   [0] sched_init()                          [1] clock_init()
++ *   [2] end of kernel_bootstrap(), pre-load_context
++ *   [3] kernel_bootstrap_thread() entered (context switch landed)
++ *   [4] spllo() done -- interrupts enabled
++ *   [5] machine_lockdown() about to run
++ *   [6] panic probe magic 0x554E5831_000000FF  [7] panic format-string address
++ */
++__asm__(".globl _unixnu_boot_beacon2");
++__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon2, 64, 3");
++
+ SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
+ 
+ extern int serverperfmode;
+@@ -504,6 +520,11 @@
+ 	stackshot_init();
+ 
+ 	kernel_bootstrap_log("sched_init");
++	/* DroidVM dense beacon 7: scheduler data structures are about to be built. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[0] = 0x554E583100000007ULL;
++	}
+ 	sched_init();
+ 
+ #if CONFIG_MACF
+@@ -530,6 +551,11 @@
+ 	thread_machine_init_template();
+ 
+ 	kernel_bootstrap_log("clock_init");
++	/* DroidVM dense beacon 8: clock/timer subsystem about to come up (mid synchronous boot). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[1] = 0x554E583100000008ULL;
++	}
+ 	clock_init();
+ 
+ 	/*
+@@ -598,6 +624,12 @@
+ 	thread_deallocate(thread);
+ 
+ 	kernel_bootstrap_log("load_context - done");
++	/* DroidVM dense beacon 9: the whole synchronous kernel_bootstrap() finished and we are
++	 * about to context-switch into kernel_bootstrap_thread(); nothing after this returns. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[2] = 0x554E583100000009ULL;
++	}
+ 	load_context(thread);
+ 	/*NOTREACHED*/
+ }
+@@ -617,6 +649,13 @@
+ {
+ 	processor_t processor = current_processor();
+ 
++	/* DroidVM dense beacon 10: load_context() really landed us on the bootstrap thread's own
++	 * stack, i.e. the context switch out of kernel_bootstrap() completed. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[3] = 0x554E58310000000AULL;
++	}
++
+ #if (DEVELOPMENT || DEBUG)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_KERNEL_BOOTSTRAP);
+ #endif
+@@ -725,6 +764,13 @@
+ 	ml_spin_debug_clear_self();
+ #endif
+ 	(void) spllo();         /* Allow interruptions */
++	/* DroidVM dense beacon 11: spllo() returned -- interrupts are now enabled.  Round 18 saw
++	 * the rtclock heartbeat stay at 0, so this slot separates "never reached the point where
++	 * interrupts are allowed" from "interrupts were enabled but never delivered". */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[4] = 0x554E58310000000BULL;
++	}
+ 
+ 	/*
+ 	 * This will start displaying progress to the user, start as early as possible
+@@ -780,6 +826,12 @@
+ 
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
++	/* DroidVM dense beacon 12: the last big step before PE_lockdown_iokit() and bsd_init();
++	 * text/rodata are about to be frozen. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[5] = 0x554E58310000000CULL;
++	}
+ 	machine_lockdown();
+ 
+ #ifdef CONFIG_XNUPOST
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1072,6 +1072,16 @@
+ {
+ #pragma clang diagnostic pop
+ 
++	/* DroidVM panic probe: every panic()/panic_with_options()/panic_plain()/Assert() funnels
++	 * through this function, so two stores here cover all of them.  Slot 6 says "a panic
++	 * happened"; slot 7 is the address of the panic format string, so the host can read that
++	 * memory back and recover the message even though the serial console is dead. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[8];
++		unixnu_boot_beacon2[6] = 0x554E5831000000FFULL;
++		unixnu_boot_beacon2[7] = (uint64_t)(uintptr_t)panic_format_str;
++	}
++
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();
+ #endif
