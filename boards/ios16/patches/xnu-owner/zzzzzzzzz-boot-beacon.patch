@@ -1,0 +1,127 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -498,6 +498,12 @@
+ #define bsd_init_kprintf(x, ...)
+ #endif
+ 
++	/* DroidVM boot beacon: milestone 4 -- bsd_init() entered (Mach IPC + BSD bridge). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon[8];
++		unixnu_boot_beacon[3] = 0x554E583100000004ULL;
++	}
++
+ 	throttle_init();
+ 
+ 	printf(copyright);
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -106,14 +106,23 @@
+ thread_call_t corefile_open_call = NULL;
+ #endif
+ 
++extern "C" volatile uint64_t unixnu_boot_beacon[8];
++
+ kern_return_t
+ IOKitBSDInit( void )
+ {
++	/* DroidVM boot beacon: milestone 5 -- IOKitBSDInit() entered, IOService is up. */
++	unixnu_boot_beacon[4] = 0x554E583100000005ULL;
++
+ 	IOService::publishResource("IOBSD");
+ 
+ #if IOPOLLED_COREFILE
+ 	corefile_open_call = thread_call_allocate_with_options(IOOpenPolledCoreFile, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+ #endif
++
++	/* DroidVM boot beacon: milestone 6 -- IOKit up and about to return into bsd_init()'s
++	 * legacy display probe; the last xnu-side point before the display driver starts. */
++	unixnu_boot_beacon[5] = 0x554E583100000006ULL;
+ 
+ 	return kIOReturnSuccess;
+ }
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -328,6 +328,13 @@
+ 	unsigned int             user_mode;
+ 	uintptr_t                pc;
+ 
++	/* DroidVM boot beacon heartbeat: every real-time-clock interrupt bumps slot 7, so a
++	 * slot that keeps growing is proof the kernel is still running (unlike the console). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon[8];
++		unixnu_boot_beacon[7]++;
++	}
++
+ 	cdp = getCpuDatap();
+ 
+ 	cdp->cpu_stat.timer_cnt++;
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -475,6 +475,14 @@
+ #endif /* defined(HAS_IPI) && (DEVELOPMENT || DEBUG)*/
+ 
+ 
++	/* DroidVM boot beacon: milestone 1 -- first C after arm_vm_init() installed the KVA
++	 * map and start.s switched TTBR1.  Writing a magic here proves the arm64 VM bring-up
++	 * finished; see boards/ios16/patches/xnu-owner/zzzzzzzzz-boot-beacon.patch. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon[8];
++		unixnu_boot_beacon[0] = 0x554E583100000001ULL;
++	}
++
+ 	machine_conf();
+ 
+ 
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -186,6 +186,12 @@
+ void
+ console_init(void)
+ {
++	/* DroidVM boot beacon: milestone 3 -- console/kprintf path initialised. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon[8];
++		unixnu_boot_beacon[2] = 0x554E583100000003ULL;
++	}
++
+ 	if (console_ring.len != 0) {
+ 		return;
+ 	}
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -212,6 +212,22 @@
+ 
+ static struct startup_entry *__startup_data startup_entry_cur = startup_entries;
+ 
++/*
++ * DroidVM boot beacon: eight 64-bit slots that the kernel stamps at fixed boot milestones,
++ * so the host can tell how far a silent guest got by reading guest memory instead of the
++ * (dead) serial console.  A .zerofill directive instead of a C tentative definition keeps the
++ * symbol out of __DATA,__common: __common is laid out in object link order, so a new common
++ * defined in the kernel proper would move every later common -- including the native_* and
++ * droidvm_* counters the host already keys on -- by the size of this array.  __DATA,__bss is
++ * the last zero-fill section of the segment, so nothing that came before it moves.
++ *
++ *   [0] arm64 VM up (machine_startup)        [1] kernel_bootstrap()
++ *   [2] console_init()                       [3] bsd_init()
++ *   [4] IOKitBSDInit() entered               [5] IOKitBSDInit() about to return
++ *   [6] reserved                             [7] rtclock_intr() heartbeat counter
++ */
++__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon, 64, 3");
++
+ SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
+ 
+ extern int serverperfmode;
+@@ -425,6 +441,12 @@
+ 	kern_return_t   result;
+ 	thread_t        thread;
+ 	char            namep[16];
++
++	/* DroidVM boot beacon: milestone 2 -- kernel_bootstrap() reached, KVA + pmap live. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon[8];
++		unixnu_boot_beacon[1] = 0x554E583100000002ULL;
++	}
+ 
+ 	printf("%s\n", version); /* log kernel version */
+ 
