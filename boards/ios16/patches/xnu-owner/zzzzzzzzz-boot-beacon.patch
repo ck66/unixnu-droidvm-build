@@ -89,7 +89,7 @@
  	}
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -212,6 +212,22 @@
+@@ -212,6 +212,23 @@
  
  static struct startup_entry *__startup_data startup_entry_cur = startup_entries;
  
@@ -107,12 +107,13 @@
 + *   [4] IOKitBSDInit() entered               [5] IOKitBSDInit() about to return
 + *   [6] reserved                             [7] rtclock_intr() heartbeat counter
 + */
++__asm__(".globl _unixnu_boot_beacon");
 +__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon, 64, 3");
 +
  SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
  
  extern int serverperfmode;
-@@ -425,6 +441,12 @@
+@@ -425,6 +442,12 @@
  	kern_return_t   result;
  	thread_t        thread;
  	char            namep[16];
