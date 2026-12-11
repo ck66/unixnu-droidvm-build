@@ -89,7 +89,7 @@
  	}
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -212,6 +212,23 @@
+@@ -212,6 +212,40 @@
  
  static struct startup_entry *__startup_data startup_entry_cur = startup_entries;
  
@@ -109,11 +109,28 @@
 + */
 +__asm__(".globl _unixnu_boot_beacon");
 +__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon, 64, 3");
++/* Round 10: a second array for the console_init() -> bsd_init() window.  It is
++ * declared immediately after the round-9 one, in the same __DATA,__bss, so
++ * beacon[0..7] keep their addresses bit for bit (this array starts at
++ * beacon+0x40) and the host gets the window slots without moving anything that
++ * came before.  Three slots carry the panic probe, the rest stay zero so a
++ * missed slot is still readable as "not reached" -- provided the loader zero
++ * fills __bss, which r10 measures with the _armcpu_gic_ready probe.
++ *
++ *   [0] console_init() returned              [1] STARTUP_SUB_MACH_IPC done
++ *   [2] kernel_bootstrap_thread() entered    [3] STARTUP_SUB_THREAD_CALL done
++ *   [4] before PE_init_iokit()               [5] after PE_init_iokit()
++ *   [6] before load_static_trust_cache()     [7] after load_static_trust_cache()
++ *   [8] before kernel_do_post()              [9] after kernel_do_post()
++ *   [10] panic magic  [11] panic string va  [12] panic entry count
++ */
++__asm__(".globl _unixnu_boot_beacon2");
++__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon2, 128, 3");
 +
  SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
  
  extern int serverperfmode;
-@@ -425,6 +442,12 @@
+@@ -425,6 +459,12 @@
  	kern_return_t   result;
  	thread_t        thread;
  	char            namep[16];
@@ -125,4 +142,147 @@
 +	}
  
  	printf("%s\n", version); /* log kernel version */
+ 
+@@ -477,6 +517,12 @@
+ 	kernel_bootstrap_log("console_init");
+ 	console_init();
+ 
++	/* DroidVM boot beacon: window 1 -- console_init() returned; the serial (and video) console are up. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[0] = 0x554E583100000008ULL;
++	}
++
+ 	kernel_bootstrap_log("stackshot_init");
+ 	stackshot_init();
+ 
+@@ -489,6 +535,12 @@
+ #endif
+ 
+ 	kernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);
++
++	/* DroidVM boot beacon: window 2 -- stackshot_init/sched_init/mac_policy_init and STARTUP_SUB_MACH_IPC all returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[1] = 0x554E583100000009ULL;
++	}
+ 
+ 	/*
+ 	 * As soon as the virtual memory system is up, we record
+@@ -594,6 +646,12 @@
+ {
+ 	processor_t processor = current_processor();
+ 
++	/* DroidVM boot beacon: window 3 -- load_context() switched into kernel_bootstrap_thread(); scheduler runs threads. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[2] = 0x554E58310000000AULL;
++	}
++
+ #if (DEVELOPMENT || DEBUG)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_KERNEL_BOOTSTRAP);
+ #endif
+@@ -623,6 +681,12 @@
+ 	 * Thread callout service.
+ 	 */
+ 	kernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);
++
++	/* DroidVM boot beacon: window 4 -- sched_startup/thread_daemon_init and STARTUP_SUB_THREAD_CALL returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[3] = 0x554E58310000000BULL;
++	}
+ 
+ 	/*
+ 	 * Remain on current processor as
+@@ -684,9 +748,21 @@
+ 	vm_kernel_addrhash_salt = early_random();
+ 	vm_kernel_addrhash_salt_ext = early_random();
+ 
++	/* DroidVM boot beacon: window 5 -- about to call PE_init_iokit() (candidate 2). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[4] = 0x554E58310000000CULL;
++	}
++
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_init_iokit");
+ 	PE_init_iokit();
++
++	/* DroidVM boot beacon: window 6 -- PE_init_iokit() returned: platform expert, IONVRAM and IOKit are up. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[5] = 0x554E58310000000DULL;
++	}
+ #endif
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+@@ -740,8 +816,20 @@
+ 	/* Initialize the runtime for the trust cache interface */
+ 	trust_cache_runtime_init();
+ 
++	/* DroidVM boot beacon: window 7 -- about to call load_static_trust_cache() (candidate 3). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[6] = 0x554E58310000000EULL;
++	}
++
+ 	/* Load the static and engineering trust caches */
+ 	load_static_trust_cache();
++
++	/* DroidVM boot beacon: window 8 -- load_static_trust_cache() returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[7] = 0x554E58310000000FULL;
++	}
+ #endif
+ 
+ 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
+@@ -760,12 +848,24 @@
+ 	machine_lockdown();
+ 
+ #ifdef CONFIG_XNUPOST
++	/* DroidVM boot beacon: window 9 -- about to run kernel_do_post() (candidate 1). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[8] = 0x554E583100000010ULL;
++	}
++
+ 	kern_return_t result = kernel_list_tests();
+ 	result = kernel_do_post();
+ 	if (result != KERN_SUCCESS) {
+ 		panic("kernel_do_post: Tests failed with result = 0x%08x", result);
+ 	}
+ 	kernel_bootstrap_log("kernel_do_post - done");
++
++	/* DroidVM boot beacon: window 10 -- kernel_do_post() returned KERN_SUCCESS. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[9] = 0x554E583100000011ULL;
++	}
+ #endif /* CONFIG_XNUPOST */
+ 
+ #ifdef  IOKIT
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1079,6 +1079,20 @@
+ 	/* Turn off I/O tracing once we've panicked */
+ 	iotrace_disable();
+ 
++	/* DroidVM panic probe: panic(), panic_with_options(), panic_plain() and
++	 * Assert() all funnel through this one function, so after a death the host
++	 * only has to read three words: [10] is stamped with the magic, [11] holds
++	 * the format-string address (read it back at PA = delta + (va & 0xFFFFFFFF))
++	 * and [12] counts entries, which separates a first panic from a nested one.
++	 * Placed after the early iotrace teardown and before the platform handler so
++	 * it is stamped even when the console is dead. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[10] = 0x554E5831000000FFULL;
++		unixnu_boot_beacon2[11] = (uint64_t)(uintptr_t)panic_format_str;
++		unixnu_boot_beacon2[12]++;
++	}
++
+ 	/* call machine-layer panic handler */
+ 	ml_panic_trap_to_debugger(panic_format_str, panic_args, reason, ctx, panic_options_mask, panic_caller);
  
