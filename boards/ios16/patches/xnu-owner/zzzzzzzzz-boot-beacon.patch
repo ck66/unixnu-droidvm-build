@@ -146,7 +146,7 @@
 + * so "kperf_init_early() returned" is distinguishable from "bsd_init entered".
 + *
 + *   [0] 0x1B kext jettison skipped        [1] 0x1C ml_wait_max_cpus() entered
-+ *   [2] wait iterations actually done     [3] 0x1D gave up, forced MAX_CPUS_SET
++ *   [2] max_cpus_initialized as seen      [3] 0x1D forced MAX_CPUS_SET
 + *   [4] ml_get_cpu_count()                [5] machine_info.max_cpus
 + *   [6] 0x1E about to call bsd_init()     [7] 0x1F bsd_init() returned
 + */
@@ -442,15 +442,7 @@
  
 --- a/osfmk/arm/machine_routines_common.c
 +++ b/osfmk/arm/machine_routines_common.c
-@@ -42,6 +42,7 @@
- #include <kern/policy_internal.h>
- #include <kern/sched_hygiene.h>
- #include <kern/startup.h>
-+#include <kern/clock.h>
- #include <machine/config.h>
- #include <machine/atomic.h>
- #include <pexpert/pexpert.h>
-@@ -1284,12 +1285,38 @@
+@@ -1284,12 +1284,38 @@
  ml_wait_max_cpus(void)
  {
  	assert(lockdown_done);
@@ -462,31 +454,31 @@
 -	lck_mtx_unlock(&max_cpus_lock);
 +
 +	/*
-+	 * DroidVM round 24 (D-25): the only caller of ml_set_max_cpus() in this
-+	 * kernel is IOCPU during IOKit CPU enumeration, and that needs the GIC that
-+	 * ArmCpu builds well after bsd_init().  Nothing can therefore set it inside
-+	 * the console_init() -> bsd_init() window, and the historical unbounded
-+	 * lck_mtx_sleep() there parks the bootstrap thread for ever.  Wait for the
-+	 * setter, but only for a bounded time and without depending on the timer
-+	 * interrupt (it is not firing yet -- the rtclock heartbeat beacon is zero in
-+	 * this whole window), then continue with the CPUs actually registered.
++	 * DroidVM round 25 (D-27): do not wait at all.
++	 *
++	 * The only caller of ml_set_max_cpus() in this kernel is IOCPU during IOKit
++	 * CPU enumeration, and that needs the GIC that ArmCpu builds well after
++	 * bsd_init().  Inside the console_init() -> bsd_init() window nothing can set
++	 * MAX_CPUS_SET, so every waiting mechanism here waits for ever: round 12 left
++	 * the unbounded lck_mtx_sleep() and the boot thread slept; round 24 replaced it
++	 * with a 200 x delay(10000) loop and the boot thread never came back from the
++	 * very first delay() either, because delay() spins on a timebase that this
++	 * window cannot advance (the timer interrupt is not firing yet -- the rtclock
++	 * heartbeat beacon is zero throughout).
++	 *
++	 * So: read the state once, publish what we saw, force the flag so nothing
++	 * downstream waits on it, and return the CPUs that are actually registered.
 +	 */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon4[8];
-+		int spins = 0;
 +
 +		unixnu_boot_beacon4[1] = 0x554E58310000001CULL;
 +		lck_mtx_lock(&max_cpus_lock);
-+		while (max_cpus_initialized != MAX_CPUS_SET && spins < 200) {
-+			lck_mtx_unlock(&max_cpus_lock);
-+			delay(10000);            /* 10 ms busy wait, timebase based, no IRQ */
-+			lck_mtx_lock(&max_cpus_lock);
-+			spins++;
-+			unixnu_boot_beacon4[2] = (uint64_t)spins;
-+		}
++		unixnu_boot_beacon4[2] = (uint64_t)max_cpus_initialized;
 +		if (max_cpus_initialized != MAX_CPUS_SET) {
-+			unixnu_boot_beacon4[3] = 0x554E58310000001DULL;
 +			max_cpus_initialized = MAX_CPUS_SET;
++			thread_wakeup((event_t) &max_cpus_initialized);
++			unixnu_boot_beacon4[3] = 0x554E58310000001DULL;
 +		}
 +		lck_mtx_unlock(&max_cpus_lock);
 +		unixnu_boot_beacon4[4] = (uint64_t)ml_get_cpu_count();
