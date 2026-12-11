@@ -329,7 +329,7 @@
  
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -946,6 +946,13 @@
+@@ -946,6 +946,14 @@
  			(void) ml_set_interrupts_enabled(interrupt_state);
  			return;
  		} else {
@@ -339,7 +339,40 @@
 +				unixnu_boot_beacon3[0] = (uint64_t)(uintptr_t)get_saved_state_pc(state);
 +				unixnu_boot_beacon3[1] = (uint64_t)instr;
 +				unixnu_boot_beacon3[2] = (uint64_t)(uintptr_t)__builtin_return_address(0);
++				unixnu_boot_beacon3[3] = (uint64_t)(uintptr_t)get_saved_state_lr(state);
 +			}
  			panic("Undefined kernel instruction: pc=%p instr=%x", (void*)get_saved_state_pc(state), instr);
  		}
  	}
+--- a/osfmk/kperf/kperf.c
++++ b/osfmk/kperf/kperf.c
+@@ -82,11 +82,29 @@
+ 	 */
+ 	ml_wait_max_cpus();
+ 
++	/* DroidVM boot beacon: round-12 slot beacon3[4] -- kperf_init_early(): ml_wait_max_cpus() returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon3[8];
++		unixnu_boot_beacon3[4] = 0x554E583100000018ULL;
++	}
++
+ 	boolean_t found_kperf = FALSE;
+ 	char kperf_config_str[64];
+ 	found_kperf = PE_parse_boot_arg_str("kperf", kperf_config_str, sizeof(kperf_config_str));
++
++	/* DroidVM boot beacon: round-12 slot beacon3[5] -- kperf_init_early(): boot-arg parse returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon3[8];
++		unixnu_boot_beacon3[5] = 0x554E583100000019ULL;
++	}
+ 	if (found_kperf && kperf_config_str[0] != '\0') {
+ 		kperf_kernel_configure(kperf_config_str);
++	}
++
++	/* DroidVM boot beacon: round-12 slot beacon3[6] -- kperf_init_early(): configure done, returning. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon3[8];
++		unixnu_boot_beacon3[6] = 0x554E58310000001AULL;
+ 	}
+ }
+ 
