@@ -89,7 +89,7 @@
  	}
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -212,6 +212,52 @@
+@@ -212,6 +212,77 @@
  
  static struct startup_entry *__startup_data startup_entry_cur = startup_entries;
  
@@ -138,11 +138,36 @@
 + */
 +__asm__(".globl _unixnu_boot_beacon3");
 +__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon3, 64, 3");
++/* Round 24 (D-24, D-25): the first round that changes behaviour instead of only
++ * observing it.  Slot [0] proves the kext-jettison skip actually took effect at
++ * the call site; [1..5] are written from ml_wait_max_cpus() in
++ * osfmk/arm/machine_routines_common.c and say whether the bounded wait had to be
++ * abandoned and how many CPUs were really registered; [6][7] bracket bsd_init()
++ * so "kperf_init_early() returned" is distinguishable from "bsd_init entered".
++ *
++ *   [0] 0x1B kext jettison skipped        [1] 0x1C ml_wait_max_cpus() entered
++ *   [2] wait iterations actually done     [3] 0x1D gave up, forced MAX_CPUS_SET
++ *   [4] ml_get_cpu_count()                [5] machine_info.max_cpus
++ *   [6] 0x1E about to call bsd_init()     [7] 0x1F bsd_init() returned
++ */
++__asm__(".globl _unixnu_boot_beacon4");
++__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon4, 64, 3");
++/*
++ * D-24: on the DroidVM board the prelinked kext text is the only resident copy
++ * of the classes the boot-time virtio drivers derive from -- there is no kext
++ * directory on disk to reload them from after OSKextRemoveKextBootstrap()
++ * jettisons __PLK_TEXT_EXEC.  Round 12 measured the consequence: alloc() calls
++ * IOBlockStorageDevice's constructor at 0xfffffff0045d9d98, that page has been
++ * freed and reads back as zeros, and the zero word decodes as udf #0.  Keeping
++ * the segments costs a few MB and gives up the lockdown-time free; that is the
++ * trade this board wants.  volatile so the compiler cannot fold the branch away.
++ */
++static volatile int unixnu_skip_kext_jettison = 1;
 +
  SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
  
  extern int serverperfmode;
-@@ -426,6 +472,12 @@
+@@ -426,6 +497,12 @@
  	thread_t        thread;
  	char            namep[16];
  
@@ -155,7 +180,7 @@
  	printf("%s\n", version); /* log kernel version */
  
  	scale_setup();
-@@ -477,6 +529,12 @@
+@@ -477,6 +554,12 @@
  	kernel_bootstrap_log("console_init");
  	console_init();
  
@@ -168,7 +193,7 @@
  	kernel_bootstrap_log("stackshot_init");
  	stackshot_init();
  
-@@ -489,6 +547,12 @@
+@@ -489,6 +572,12 @@
  #endif
  
  	kernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);
@@ -181,7 +206,7 @@
  
  	/*
  	 * As soon as the virtual memory system is up, we record
-@@ -594,6 +658,12 @@
+@@ -594,6 +683,12 @@
  {
  	processor_t processor = current_processor();
  
@@ -194,7 +219,7 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_KERNEL_BOOTSTRAP);
  #endif
-@@ -623,6 +693,12 @@
+@@ -623,6 +718,12 @@
  	 * Thread callout service.
  	 */
  	kernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);
@@ -207,7 +232,7 @@
  
  	/*
  	 * Remain on current processor as
-@@ -684,9 +760,21 @@
+@@ -684,9 +785,21 @@
  	vm_kernel_addrhash_salt = early_random();
  	vm_kernel_addrhash_salt_ext = early_random();
  
@@ -229,7 +254,7 @@
  #endif
  
  	assert(ml_get_interrupts_enabled() == FALSE);
-@@ -740,8 +828,20 @@
+@@ -740,8 +853,20 @@
  	/* Initialize the runtime for the trust cache interface */
  	trust_cache_runtime_init();
  
@@ -250,7 +275,25 @@
  #endif
  
  	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
-@@ -760,23 +860,53 @@
+@@ -753,24 +878,58 @@
+ 	 * the static KVA mappings used for the jettisoned bootstrap segments.
+ 	 */
+ 	kernel_bootstrap_log("OSKextRemoveKextBootstrap");
+-	OSKextRemoveKextBootstrap();
++	/* DroidVM round 24 (D-24): keep the bootstrap kext segments.  Nothing on this
++	 * guest can reload them, and IOBlockStorageDevice's constructor -- reached from
++	 * NativeVirtioBlock::MetaClass::alloc() -- lives in __PLK_TEXT_EXEC.  Jettisoning
++	 * it turns that call into a branch into zeroed RAM (udf #0). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon4[8];
++		unixnu_boot_beacon4[0] = 0x554E58310000001BULL;
++	}
++	if (!unixnu_skip_kext_jettison) {
++		OSKextRemoveKextBootstrap();
++	}
+ 
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
  	machine_lockdown();
  
  #ifdef CONFIG_XNUPOST
@@ -292,18 +335,39 @@
  #endif
  	/*
  	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
- 	 * at the latest
+@@ -778,6 +937,12 @@
  	 */
  	vm_set_restrictions(machine_info.max_cpus);
-+
+ 
 +	/* DroidVM boot beacon: round-11 slot [15] -- vm_set_restrictions() returned; bsd_init() is next. */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon2[16];
 +		unixnu_boot_beacon2[15] = 0x554E583100000017ULL;
 +	}
- 
++
  
  #if KPERF
+ 	kperf_init_early();
+@@ -787,7 +952,19 @@
+ 	 *	Start the user bootstrap.
+ 	 */
+ #ifdef  MACH_BSD
++	/* DroidVM boot beacon: round-24 slot beacon4[6] -- about to call bsd_init(); kperf_init_early() has returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon4[8];
++		unixnu_boot_beacon4[6] = 0x554E58310000001EULL;
++	}
++
+ 	bsd_init();
++
++	/* DroidVM boot beacon: round-24 slot beacon4[7] -- bsd_init() returned; user bootstrap is up. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon4[8];
++		unixnu_boot_beacon4[7] = 0x554E58310000001FULL;
++	}
+ #endif
+ 
+ 
 --- a/osfmk/kern/debug.c
 +++ b/osfmk/kern/debug.c
 @@ -1079,6 +1079,20 @@
@@ -350,7 +414,7 @@
  	 */
  	ml_wait_max_cpus();
  
-+	/* DroidVM boot beacon: round-12 slot beacon3[4] -- kperf_init_early(): ml_wait_max_cpus() returned. */
++	/* DroidVM boot beacon: slot beacon3[4] -- kperf_init_early(): ml_wait_max_cpus() returned. */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon3[8];
 +		unixnu_boot_beacon3[4] = 0x554E583100000018ULL;
@@ -360,7 +424,7 @@
  	char kperf_config_str[64];
  	found_kperf = PE_parse_boot_arg_str("kperf", kperf_config_str, sizeof(kperf_config_str));
 +
-+	/* DroidVM boot beacon: round-12 slot beacon3[5] -- kperf_init_early(): boot-arg parse returned. */
++	/* DroidVM boot beacon: slot beacon3[5] -- kperf_init_early(): boot-arg parse returned. */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon3[8];
 +		unixnu_boot_beacon3[5] = 0x554E583100000019ULL;
@@ -369,10 +433,65 @@
  		kperf_kernel_configure(kperf_config_str);
 +	}
 +
-+	/* DroidVM boot beacon: round-12 slot beacon3[6] -- kperf_init_early(): configure done, returning. */
++	/* DroidVM boot beacon: slot beacon3[6] -- kperf_init_early(): configure done, returning. */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon3[8];
 +		unixnu_boot_beacon3[6] = 0x554E58310000001AULL;
  	}
+ }
+ 
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -42,6 +42,7 @@
+ #include <kern/policy_internal.h>
+ #include <kern/sched_hygiene.h>
+ #include <kern/startup.h>
++#include <kern/clock.h>
+ #include <machine/config.h>
+ #include <machine/atomic.h>
+ #include <pexpert/pexpert.h>
+@@ -1284,12 +1285,38 @@
+ ml_wait_max_cpus(void)
+ {
+ 	assert(lockdown_done);
+-	lck_mtx_lock(&max_cpus_lock);
+-	while (max_cpus_initialized != MAX_CPUS_SET) {
+-		max_cpus_initialized = MAX_CPUS_WAIT;
+-		lck_mtx_sleep(&max_cpus_lock, LCK_SLEEP_DEFAULT, &max_cpus_initialized, THREAD_UNINT);
+-	}
+-	lck_mtx_unlock(&max_cpus_lock);
++
++	/*
++	 * DroidVM round 24 (D-25): the only caller of ml_set_max_cpus() in this
++	 * kernel is IOCPU during IOKit CPU enumeration, and that needs the GIC that
++	 * ArmCpu builds well after bsd_init().  Nothing can therefore set it inside
++	 * the console_init() -> bsd_init() window, and the historical unbounded
++	 * lck_mtx_sleep() there parks the bootstrap thread for ever.  Wait for the
++	 * setter, but only for a bounded time and without depending on the timer
++	 * interrupt (it is not firing yet -- the rtclock heartbeat beacon is zero in
++	 * this whole window), then continue with the CPUs actually registered.
++	 */
++	{
++		extern volatile uint64_t unixnu_boot_beacon4[8];
++		int spins = 0;
++
++		unixnu_boot_beacon4[1] = 0x554E58310000001CULL;
++		lck_mtx_lock(&max_cpus_lock);
++		while (max_cpus_initialized != MAX_CPUS_SET && spins < 200) {
++			lck_mtx_unlock(&max_cpus_lock);
++			delay(10000);            /* 10 ms busy wait, timebase based, no IRQ */
++			lck_mtx_lock(&max_cpus_lock);
++			spins++;
++			unixnu_boot_beacon4[2] = (uint64_t)spins;
++		}
++		if (max_cpus_initialized != MAX_CPUS_SET) {
++			unixnu_boot_beacon4[3] = 0x554E58310000001DULL;
++			max_cpus_initialized = MAX_CPUS_SET;
++		}
++		lck_mtx_unlock(&max_cpus_lock);
++		unixnu_boot_beacon4[4] = (uint64_t)ml_get_cpu_count();
++		unixnu_boot_beacon4[5] = (uint64_t)machine_info.max_cpus;
++	}
+ 	return machine_info.max_cpus;
  }
  
