@@ -89,7 +89,7 @@
  	}
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -212,6 +212,40 @@
+@@ -212,6 +212,52 @@
  
  static struct startup_entry *__startup_data startup_entry_cur = startup_entries;
  
@@ -126,24 +126,36 @@
 + */
 +__asm__(".globl _unixnu_boot_beacon2");
 +__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon2, 128, 3");
++/* Round 11: round 10 proved the window beacons all light and that the death is a
++ * panic out of sleh_synchronous() ("Undefined kernel instruction"), not a hang.
++ * The panic message itself is built into the platform panic buffer, whose KVA
++ * (0xfffffff0cf...) maps above the crosvm main VMA and cannot be read back, so the
++ * faulting pc and the raw instruction word are published here instead.  Same
++ * placement rule: appended after the round-10 array in the same __DATA,__bss, so
++ * nothing already laid out moves.
++ *
++ *   [0] faulting pc   [1] faulting instruction word   [2] panic() caller
++ */
++__asm__(".globl _unixnu_boot_beacon3");
++__asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon3, 64, 3");
 +
  SECURITY_READ_ONLY_LATE(startup_subsystem_id_t) startup_phase = STARTUP_SUB_NONE;
  
  extern int serverperfmode;
-@@ -425,6 +459,12 @@
- 	kern_return_t   result;
+@@ -426,6 +472,12 @@
  	thread_t        thread;
  	char            namep[16];
-+
+ 
 +	/* DroidVM boot beacon: milestone 2 -- kernel_bootstrap() reached, KVA + pmap live. */
 +	{
 +		extern volatile uint64_t unixnu_boot_beacon[8];
 +		unixnu_boot_beacon[1] = 0x554E583100000002ULL;
 +	}
- 
++
  	printf("%s\n", version); /* log kernel version */
  
-@@ -477,6 +517,12 @@
+ 	scale_setup();
+@@ -477,6 +529,12 @@
  	kernel_bootstrap_log("console_init");
  	console_init();
  
@@ -156,7 +168,7 @@
  	kernel_bootstrap_log("stackshot_init");
  	stackshot_init();
  
-@@ -489,6 +535,12 @@
+@@ -489,6 +547,12 @@
  #endif
  
  	kernel_startup_initialize_upto(STARTUP_SUB_MACH_IPC);
@@ -169,7 +181,7 @@
  
  	/*
  	 * As soon as the virtual memory system is up, we record
-@@ -594,6 +646,12 @@
+@@ -594,6 +658,12 @@
  {
  	processor_t processor = current_processor();
  
@@ -182,7 +194,7 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_KERNEL_BOOTSTRAP);
  #endif
-@@ -623,6 +681,12 @@
+@@ -623,6 +693,12 @@
  	 * Thread callout service.
  	 */
  	kernel_startup_initialize_upto(STARTUP_SUB_THREAD_CALL);
@@ -195,7 +207,7 @@
  
  	/*
  	 * Remain on current processor as
-@@ -684,9 +748,21 @@
+@@ -684,9 +760,21 @@
  	vm_kernel_addrhash_salt = early_random();
  	vm_kernel_addrhash_salt_ext = early_random();
  
@@ -217,7 +229,7 @@
  #endif
  
  	assert(ml_get_interrupts_enabled() == FALSE);
-@@ -740,8 +816,20 @@
+@@ -740,8 +828,20 @@
  	/* Initialize the runtime for the trust cache interface */
  	trust_cache_runtime_init();
  
@@ -238,7 +250,7 @@
  #endif
  
  	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
-@@ -760,12 +848,24 @@
+@@ -760,23 +860,53 @@
  	machine_lockdown();
  
  #ifdef CONFIG_XNUPOST
@@ -261,8 +273,37 @@
 +		unixnu_boot_beacon2[9] = 0x554E583100000011ULL;
 +	}
  #endif /* CONFIG_XNUPOST */
++
++	/* DroidVM boot beacon: round-11 slot [13] -- about to call PE_lockdown_iokit() after kernel_do_post(). */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[13] = 0x554E583100000015ULL;
++	}
  
  #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_lockdown_iokit");
+ 	PE_lockdown_iokit();
++
++	/* DroidVM boot beacon: round-11 slot [14] -- PE_lockdown_iokit() returned. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[14] = 0x554E583100000016ULL;
++	}
+ #endif
+ 	/*
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+ 	 * at the latest
+ 	 */
+ 	vm_set_restrictions(machine_info.max_cpus);
++
++	/* DroidVM boot beacon: round-11 slot [15] -- vm_set_restrictions() returned; bsd_init() is next. */
++	{
++		extern volatile uint64_t unixnu_boot_beacon2[16];
++		unixnu_boot_beacon2[15] = 0x554E583100000017ULL;
++	}
+ 
+ 
+ #if KPERF
 --- a/osfmk/kern/debug.c
 +++ b/osfmk/kern/debug.c
 @@ -1079,6 +1079,20 @@
@@ -286,3 +327,19 @@
  	/* call machine-layer panic handler */
  	ml_panic_trap_to_debugger(panic_format_str, panic_args, reason, ctx, panic_options_mask, panic_caller);
  
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -946,6 +946,13 @@
+ 			(void) ml_set_interrupts_enabled(interrupt_state);
+ 			return;
+ 		} else {
++			/* DroidVM boot beacon: publish the fault so the host can read it back. */
++			{
++				extern volatile uint64_t unixnu_boot_beacon3[8];
++				unixnu_boot_beacon3[0] = (uint64_t)(uintptr_t)get_saved_state_pc(state);
++				unixnu_boot_beacon3[1] = (uint64_t)instr;
++				unixnu_boot_beacon3[2] = (uint64_t)(uintptr_t)__builtin_return_address(0);
++			}
+ 			panic("Undefined kernel instruction: pc=%p instr=%x", (void*)get_saved_state_pc(state), instr);
+ 		}
+ 	}
