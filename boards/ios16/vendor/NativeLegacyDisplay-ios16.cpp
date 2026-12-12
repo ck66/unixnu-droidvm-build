@@ -270,16 +270,21 @@ public:
         *memory=descriptor;
         return kIOReturnSuccess;
     }
-    // Only the swap selectors go to the translator.  Forwarding *everything* (k145/k146) worked but the
-    // guest froze about four seconds into boot, right after backboardd's pass: the family's handlers for the
-    // configuration selectors take its internal locks and this display is not theirs.  Everything the
-    // caller needs before a swap this backend can answer itself -- the one number that was missing (the
-    // display size) is ours to give -- so the translator is built only when a swap actually arrives, and
-    // a boot that never swaps never touches the family's user client at all.
+    // 20F66 (r41): this image's client API is exactly 59 selectors, 0..58.  Until this round every
+    // selector this backend did not list was answered with kIOReturnSuccess and *untouched* outputs, so
+    // the client read an uninitialised structure, concluded it could not configure a display mode and
+    // never submitted a frame (probe[1]=5 opens, probe[3]=0 submits).  Now every selector of 0..58 that
+    // is not ours is answered by the family's own implementation through the translator (the code the
+    // render server was written against); only 8 stays ours (geometry) and 3/4/5/6 keep their forwarding.
+    // Nothing above 58 is ever forwarded: 145/146 do not exist in this image and used to freeze the boot,
+    // and the fallthrough now returns an error instead of a success with empty outputs.
     IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
                             OSObject *target,void *ref) override {
         IOReturn familyStatus=kIOReturnNoDevice;
         IOReturn forwarded=kIOReturnUnsupported;
+        // Round 41 probe[11..14]: the client's own selector sequence, stamped once per call before any
+        // decision (tag 30, handled in LegacyDisplayProbe-ios16.cpp's native_legacy_ev).
+        native_legacy_ev(30,selector);
         const bool swapSelector=selector==3 || selector==4 || selector==5 || selector==6;
         if(swapSelector){native_legacy_ev(1,selector);forwarded=familyMethod(selector,args,&familyStatus);native_legacy_ev(2,(unsigned)forwarded&0xffffu);}
         // The render server polls the wait selector at the panel rate, so logging every call would push the
@@ -318,6 +323,15 @@ public:
         // so a wait the backend does not know about is reported as completed: the copy is synchronous.
         if(selector==6 && forwarded==kIOReturnBusy)return kIOReturnSuccess;
         if(swapSelector)return forwarded;
+        // Everything else in 0..58 that is not ours: the family answers, from its own dispatch table.
+        // Its answer is used as is (success or error); a failure falls through to the answers below and
+        // the selector keeps the family's error code instead of a fabricated success.
+        IOReturn fallback=kIOReturnUnsupported;
+        if(selector<=58 && selector!=8) {
+            const IOReturn answer=familyMethod(selector,args,&familyStatus);
+            if(answer==kIOReturnSuccess)return answer;
+            fallback=answer;
+        }
         switch(selector) {
         case 8:     // getDisplaySize: this backend's own geometry, always.
             if(args && args->scalarOutput && args->scalarOutputCount>=2) {
@@ -325,10 +339,12 @@ public:
             }
             return kIOReturnSuccess;
         case 9: {   // setVSyncNotifications: recorded here, the tick is armed if one is running.
+            // 20F66 answers 9 with the unsupported stub, so this body only runs when the family refused
+            // it: the local tick is still armed, and the caller gets the family's verdict, not a success.
             void *display=getProvider();
             IOLog("ios16: cli: vsync notify (wanted=%d)\n",gVsyncWanted?gVsyncWanted(display):-1);
             if(gArmVsync)gArmVsync(display);
-            return kIOReturnSuccess;
+            return fallback;
         }
         case 12: {  // requestPowerChange: the state has to be announced, or nothing ever presents.
             void *display=getProvider();
@@ -342,17 +358,10 @@ public:
         case 7:     // getId
             if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
             return kIOReturnSuccess;
-        case 79:    // GetBlock(block 0x40): current display mode timing/color IDs.
-            // CoreAnimation builds FBSDisplayMode from these; all zeroes make FBS abort with
-            // "FBSDisplayMode cannot be configured as requested : %@".
-            if(args && args->structureOutput && args->structureOutputSize>=8 &&
-               args->scalarInputCount>=1 && args->scalarInput[0]==0x40) {
-                uint32_t ids[2]={1,1};
-                memcpy(static_cast<uint8_t *>(args->structureOutput)+4,ids,sizeof(ids));
-            }
-            return kIOReturnSuccess;
         }
-        return kIOReturnSuccess;
+        // No case 79: 20F66's table ends at selector 58, so 79 never arrives.  Selector 8 aside, an
+        // unanswered selector is now an error instead of a success with untouched outputs.
+        return fallback;
     }
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)

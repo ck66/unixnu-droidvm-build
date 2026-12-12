@@ -189,6 +189,17 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
     // whose queue validation starts the swap chain. hit is computed with cset, so no branch is added.
     uint32_t hit=(uint32_t)((tag==1u)&(info==5u));
     NATIVE_PROBE_STAMP(3,(uint32_t)native_boot_probe[3]+hit);
+    // Round 41, slots 11..14: which selectors the client actually sends.  tag 30 is the externalMethod
+    // entry (NativeLegacyDisplay stamps it once per call, for every selector, before any decision);
+    // [11] last selector, [12] selector-0 count, [13] the block/layer reads 43|44|56, and [14] a hit
+    // bitmap whose bit (selector & 31) says the selector was seen.  One store site, no branch, and no
+    // verdict, buffer or return value is touched.
+    if(tag==30u){
+        NATIVE_PROBE_STAMP(11,info);
+        NATIVE_PROBE_STAMP(12,(uint32_t)native_boot_probe[12]+(uint32_t)(info==0u));
+        NATIVE_PROBE_STAMP(13,(uint32_t)native_boot_probe[13]+(uint32_t)((info==43u)|(info==44u)|(info==56u)));
+        NATIVE_PROBE_STAMP(14,(uint32_t)(native_boot_probe[14]|(1ull<<(info&31u))));
+    }
 }
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     native_legacy_rej_surface[0]=width;native_legacy_rej_surface[1]=height;native_legacy_rej_surface[2]=format;native_legacy_rej_surface[3]=planes;
