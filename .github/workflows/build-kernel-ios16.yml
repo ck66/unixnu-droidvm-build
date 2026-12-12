@@ -74,8 +74,8 @@ jobs:
           # `brew install llvm` compiles LLVM *and* its whole dependency chain from source:
           # run 48930187706 sat in it 38 min (attempt 1) and 46 min (attempt 2), still inside
           # python@3.15, and never reached the kernel.  The image already carries Homebrew
-          # LLVM 18.1.8 as `llvm@18`, and the only thing this build takes from LLVM is
-          # llvm-objcopy, so use that keg and never build LLVM here.
+          # LLVM 18.1.8 as `llvm@18` and conda-forge ships LLVM 22 for osx-64; the only
+          # thing this build takes from LLVM is llvm-objcopy, so never build LLVM here.
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
                  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_ANALYTICS=1
           # Bottle first: dtc/gnu-sed/bison have x86_64 `sonoma` bottles, so --force-bottle
@@ -95,17 +95,48 @@ jobs:
           # chain is what consumed the 27 minutes of run 48957241703.  The wheel is pure
           # Python and lands next to the setup-python interpreter that is already on PATH.
           if ! command -v meson >/dev/null 2>&1; then
-            python3 -m pip install --quiet --disable-pip-version-check meson
+            python3 -m pip install --quiet --disable-pip-version-check meson \
+              || echo '::warning::meson is not installable from PyPI right now'
           fi
           echo "meson: $(meson --version 2>/dev/null || echo MISSING)"
-          # LLVM: preinstalled keg, no install; Xcode's own llvm-objcopy is the fallback.
-          LLVM_KEG="$(brew --prefix llvm@18 2>/dev/null || true)"
-          if [ -z "$LLVM_KEG" ] || [ ! -x "$LLVM_KEG/bin/llvm-objcopy" ]; then
-            XC="$(xcrun --find llvm-objcopy 2>/dev/null || true)"
-            if [ -n "$XC" ]; then LLVM_KEG="$(dirname "$(dirname "$XC")")"; fi
+          # llvm-objcopy has to be >= 20.  The display and HID archive scripts run
+          #   llvm-objcopy --remove-section=__DATA,__mod_init_func --globalize-symbol=...
+          # on Mach-O objects, and LLVM 18 -- the only LLVM the image carries, as llvm@18 --
+          # answers "error: option is not supported for MachO" (run 48960224925, archive-09).
+          # Homebrew has no Intel bottle for any LLVM >= 20 and llvm.org stopped shipping
+          # macOS x86_64 binaries after 19.1.7, so take conda-forge's osx-64 LLVM 22 through
+          # micromamba: a static 7 MB binary and a ~60 MB closure, nothing gets compiled.
+          # Every candidate is proven with the real objcopy invocation before it is used.
+          objcopy_works() {
+            local keg="$1" probe="$RUNNER_TEMP/objcopy-probe"
+            [ -x "$keg/bin/llvm-objcopy" ] || return 1
+            rm -rf "$probe"; mkdir -p "$probe"
+            printf 'struct S { S(); } probe_s;\nS::S() {}\n' > "$probe/probe.cpp"
+            xcrun clang++ -c -o "$probe/probe.o" "$probe/probe.cpp" >/dev/null 2>&1 || return 1
+            "$keg/bin/llvm-objcopy" --remove-section=__DATA,__mod_init_func \
+              --globalize-symbol=__GLOBAL__sub_I_probe.cpp "$probe/probe.o" "$probe/out.o" \
+              >/dev/null 2>&1
+          }
+          LLVM_KEG=""
+          curl -fsSL https://micro.mamba.pm/api/micromamba/osx-64/latest \
+            | tar -xj -C "$RUNNER_TEMP" bin/micromamba || true
+          if [ -x "$RUNNER_TEMP/bin/micromamba" ]; then
+            MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba-root" "$RUNNER_TEMP/bin/micromamba" \
+              create -y -q -p "$RUNNER_TEMP/llvm22" -c conda-forge --override-channels \
+              llvm-tools=22.1.8 || echo 'micromamba could not install llvm-tools'
+            rm -rf "$RUNNER_TEMP/bin/micromamba"
           fi
-          if [ ! -x "$LLVM_KEG/bin/llvm-objcopy" ]; then
-            echo "::error::no llvm-objcopy on this image (llvm@18 keg missing)"; exit 1
+          if [ -x "$RUNNER_TEMP/llvm22/bin/llvm-objcopy" ] && \
+             DYLD_FALLBACK_LIBRARY_PATH="$RUNNER_TEMP/llvm22/lib" objcopy_works "$RUNNER_TEMP/llvm22"; then
+            LLVM_KEG="$RUNNER_TEMP/llvm22"
+            echo "DYLD_FALLBACK_LIBRARY_PATH=$RUNNER_TEMP/llvm22/lib" >> "$GITHUB_ENV"
+          fi
+          if [ -z "$LLVM_KEG" ]; then
+            K18="$(brew --prefix llvm@18 2>/dev/null || true)"
+            if [ -n "$K18" ] && objcopy_works "$K18"; then LLVM_KEG="$K18"; fi
+          fi
+          if [ -z "$LLVM_KEG" ]; then
+            echo "::error::no llvm-objcopy that supports Mach-O --globalize-symbol"; exit 1
           fi
           echo "llvm: $LLVM_KEG -- $("$LLVM_KEG/bin/llvm-objcopy" --version | head -1)"
           echo "$LLVM_KEG/bin" >> "$GITHUB_PATH"
