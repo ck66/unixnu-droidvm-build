@@ -71,9 +71,16 @@ CONFIG_XNU_OWNER_ROOT_TRUST=y
 CONFIG_XNU_OWNER_CACHE_MOUNT=y
 CONFIG_XNU_OWNER_CACHE_STARTUP=y
 CONFIG_XNU_OWNER_CRYPTEX_FILES=y
-# Measured from systemos.img's APFS volume superblock (APSB +0xe0): whyred's default
-# 8846FE78-... is the macOS/Sheng image and does not exist on this iOS 16.7.16 cryptex.
-CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="96096B28-B6DC-4BC7-9D3A-2632A0FE53F1"
+# Measured from each image's APFS volume superblock (APSB +0xe0): whyred's default
+# 8846FE78-... is the macOS/Sheng image and exists on neither cryptex.
+# 96096B28-B6DC-4BC7-9D3A-2632A0FE53F1 is the SystemOS cryptex volume of iOS 16.7.16 (20H392)
+# (backup/volumes-16.7.16/systemos.img, volume SydneyUpdate20H392.D22D221SystemCryptex).
+# This board boots iOS 16.5 (20F66), whose SystemOS cryptex volume is 556915A0-...
+# (out/systemos.img, volume SydneyF20F66.D22D221SystemCryptex), measured with
+# `python tools/apfs_probe.py out/systemos.img` -- see docs/owner-trust-plan.md section 8.
+# Pointing the owner at the 16.7.16 UUID made it stop with
+# panic("offline owner SystemOS mount failed: %d").
+CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="556915A0-5005-4DE5-B3E4-6B489DBB4C1A"
 
 # Scratch Data at /private/var.  whyred's series already implements it
 # (native_owner_data_prepare() in bsd/kern/kern_exec.c, called from load_init_program);
