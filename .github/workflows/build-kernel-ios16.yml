@@ -78,14 +78,26 @@ jobs:
           # llvm-objcopy, so use that keg and never build LLVM here.
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
                  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_ANALYTICS=1
-          # Bottle first: dtc/gnu-sed/bison have x86_64 `sonoma` bottles and meson ships an
-          # `all` bottle, so --force-bottle takes them in seconds and turns a missing bottle
-          # into an immediate error instead of a silent source build.  mtools, flex and xz
-          # have no bottle at all and fall through to their own short source builds.
-          for f in dtc mtools gnu-sed pkg-config meson bison flex xz; do
+          # Bottle first: dtc/gnu-sed/bison have x86_64 `sonoma` bottles, so --force-bottle
+          # takes them in seconds and turns a missing bottle into an immediate error instead
+          # of a silent source build.  mtools and flex have no bottle at all and fall through
+          # to their own short source builds (29 s for mtools); xz is already on the image.
+          for f in dtc gnu-sed bison; do
             if brew list --versions "$f" >/dev/null 2>&1; then echo "present: $f"; continue; fi
             brew install --force-bottle "$f" || brew install "$f"
           done
+          for f in mtools flex pkg-config xz; do
+            if brew list --versions "$f" >/dev/null 2>&1; then echo "present: $f"; continue; fi
+            brew install "$f"
+          done
+          # meson comes from PyPI, not Homebrew: the formula pulls openssl@4 (6 min from
+          # source), cmake (8 min of bootstrap + make) and python@3.15, and that dependency
+          # chain is what consumed the 27 minutes of run 48957241703.  The wheel is pure
+          # Python and lands next to the setup-python interpreter that is already on PATH.
+          if ! command -v meson >/dev/null 2>&1; then
+            python3 -m pip install --quiet --disable-pip-version-check meson
+          fi
+          echo "meson: $(meson --version 2>/dev/null || echo MISSING)"
           # LLVM: preinstalled keg, no install; Xcode's own llvm-objcopy is the fallback.
           LLVM_KEG="$(brew --prefix llvm@18 2>/dev/null || true)"
           if [ -z "$LLVM_KEG" ] || [ ! -x "$LLVM_KEG/bin/llvm-objcopy" ]; then

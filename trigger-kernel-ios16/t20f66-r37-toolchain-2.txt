@@ -1,0 +1,1 @@
+round37 (r37-toolchain) attempt 2: meson from PyPI instead of the Homebrew formula (openssl@4 + cmake + python@3.15 built from source) (2026-12-12)
