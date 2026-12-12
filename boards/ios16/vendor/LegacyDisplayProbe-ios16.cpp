@@ -88,6 +88,16 @@ volatile uint32_t native_legacy_client_calls,native_legacy_client_type;
 volatile int native_legacy_client_pid,native_legacy_client_status=-1;
 volatile uint64_t native_legacy_client_task,native_legacy_client_object;
 char native_legacy_client_class[64];
+// Round 39 probe array. Defined by the kernel in __DATA,__bss (osfmk/kern/startup.c, right after
+// round 38's native_boot_marker), so the host reads it by symbol through the same delta rule. Slot 0
+// holds this boot's nonce (low 32 bits, high 32 = 0x554E5831); every other slot is stamped with
+// 0x554E5831 ^ nonce in its upper half, which is what makes a slot written by an earlier boot
+// (__bss is not zeroed by the loader) recognisable. Slots 1..6 are written from here, 0/7..10 from
+// the kernel; nothing here changes a decision, a return or a wait.
+extern volatile uint64_t native_boot_probe[16];
+#define NATIVE_PROBE_MAGIC (0x554E5831u ^ (uint32_t)native_boot_probe[0])
+#define NATIVE_PROBE_STAMP(slot,payload) \
+    (native_boot_probe[slot] = ((uint64_t)NATIVE_PROBE_MAGIC << 32) | (uint64_t)((payload) & 0xFFFFFFFFu))
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern int boot_progress_prepare_scanout(void) __attribute__((weak_import));
 extern void boot_progress_cancel_scanout(void) __attribute__((weak_import));
@@ -174,6 +184,11 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
     uint32_t pos=native_legacy_ev_pos;native_legacy_ev_pos=pos+1;pos&=NATIVE_LEGACY_EVENTS-1;
     native_legacy_ev_ring_time[pos]=now;native_legacy_ev_ring_tag[pos]=tag;native_legacy_ev_ring_info[pos]=info;
     if(tag<32){native_legacy_ev_count[tag]=native_legacy_ev_count[tag]+1;native_legacy_ev_last[tag]=now;}
+    // Round 39, slot 3: the swap submit. tag 1 is the swap-selector entry (NativeLegacyDisplay's
+    // externalMethod stamps it for selector 3|4|5|6) and 5 of those four is the submit -- the one
+    // whose queue validation starts the swap chain. hit is computed with cset, so no branch is added.
+    uint32_t hit=(uint32_t)((tag==1u)&(info==5u));
+    NATIVE_PROBE_STAMP(3,(uint32_t)native_boot_probe[3]+hit);
 }
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {
     native_legacy_rej_surface[0]=width;native_legacy_rej_surface[1]=height;native_legacy_rej_surface[2]=format;native_legacy_rej_surface[3]=planes;
@@ -223,6 +238,9 @@ void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uin
         native_legacy_frame_stats[n][3]=maxx;native_legacy_frame_stats[n][4]=maxy;
     }
     native_legacy_frame_count=n+1;
+    // Round 39, slot 6: the frame counter, restated in the probe array so one 64-byte read can tell a
+    // copied frame from a stale word without trusting the old counter's address.
+    NATIVE_PROBE_STAMP(6,n+1);
 }
 volatile uint32_t native_legacy_frame_colors[8][4];
 volatile uint64_t native_legacy_frame_color_counts[8][4],native_legacy_frame_color_other[8];
@@ -280,11 +298,16 @@ extern "C" unsigned native_legacy_prepare_report(char *out,unsigned cap) {
 void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const void *request,const void *surface) {
     if(accepted)native_legacy_swap_stage(0);
     if(accepted)native_legacy_swap_accepted_count=native_legacy_swap_accepted_count+1;
-    else {native_legacy_swap_rejected_count=native_legacy_swap_rejected_count+1;recordRejectedSwap(reason,request,surface);}
+    else {native_legacy_swap_rejected_count=native_legacy_swap_rejected_count+1;recordRejectedSwap(reason,request,surface);
+        // Round 39, slot 5: the reason code of the last rejected swap, low 16 bits. Written only on a
+        // rejection (this branch already existed), so a passing validation does not erase the verdict.
+        NATIVE_PROBE_STAMP(5,reason);}
     native_legacy_swap_validation_calls=native_legacy_swap_validation_calls+1;
     native_legacy_swap_validation_result=accepted;native_legacy_swap_validation_reason=reason;
     native_legacy_swap_request=(uintptr_t)request;native_legacy_swap_surface=(uintptr_t)surface;
     native_legacy_swap_validation_checkpoint(accepted,reason,request,surface);
+    // Round 39, slot 4: accepted | rejected << 16, copied from the two counters this function keeps.
+    NATIVE_PROBE_STAMP(4,(uint32_t)(native_legacy_swap_accepted_count&0xFFFFu)|((uint32_t)(native_legacy_swap_rejected_count&0xFFFFu)<<16));
 }
 // Time of the pixel copy into the scanout buffer (counter ticks): swaps completed, last/maximum/sum, for the banner.
 volatile uint64_t native_legacy_copy_n,native_legacy_copy_last,native_legacy_copy_max,native_legacy_copy_sum,native_legacy_copy_bytes_last,native_legacy_copy_bytes_sum;
@@ -386,6 +409,11 @@ void native_legacy_registration_observed(IOService *display) {
 void native_legacy_client_enter(task_t task,uint32_t type) {
     native_legacy_client_calls=native_legacy_client_calls+1;native_legacy_client_task=(uintptr_t)task;
     native_legacy_client_type=type;native_legacy_client_pid=task?proc_pid((proc_t)get_bsdtask_info(task)):0;
+    // Round 39, slots 1 and 2: the framebuffer user client was opened, and by whom. Only a user task
+    // can reach newUserClient() (IOConnectTrap), so a non-zero pid here is the "a process is talking
+    // to the display" fact, and a zero slot 1 says no process ever did.
+    NATIVE_PROBE_STAMP(1,native_legacy_client_calls);
+    NATIVE_PROBE_STAMP(2,(uint32_t)native_legacy_client_pid);
 }
 // Every framebuffer user client seen (object, pid), with what it does: the original client's vtable is copied and two entries (externalMethod, slot 168,
 // and registerNotificationPort(port,type,refCon), slot 175) are pointed at wrappers that count and forward to the original function. The original code

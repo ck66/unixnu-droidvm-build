@@ -1,0 +1,105 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -292,6 +292,39 @@
+ __asm__(".globl _native_boot_marker");
+ __asm__(".zerofill __DATA, __bss, _native_boot_marker, 128, 3");
+ /*
++ * Round 39: a second 128-byte array, appended after round 38's in the same __DATA,__bss,
++ * so nothing already laid out moves (__bss ends 0x2E1F bytes before the __DATA segment
++ * end in the round-38 kernel, and this array is 0x80).  Round 38 answered "how far did
++ * the kernel get"; this one answers "how far did userland and the display swap get".
++ *
++ * Every slot except [0] is stamped with a per-boot word:
++ *
++ *     high 32 bits = 0x554E5831 ^ nonce        nonce = [0] & 0xFFFFFFFF
++ *     low  32 bits = the payload
++ *
++ * so a slot left over from an earlier boot (the loader does not zero __bss) fails the
++ * magic check and cannot be mistaken for this boot's evidence.  Slots:
++ *
++ *   [0]  0x554E5831_<nonce>  nonce of this boot: low 32 bits of ml_get_timebase() in
++ *                            machine_startup(), the first C the kernel runs
++ *   [1]  display client entries: RemoteCallbackClient / newUserClient() calls
++ *   [2]  pid of that last client
++ *   [3]  external-method selector 5 (the swap submit) calls
++ *   [4]  swap validation: accepted | rejected << 16
++ *   [5]  reason code of the last rejected swap, low 16 bits
++ *   [6]  native_legacy_frame_count after the frame that was just copied
++ *   [7]  user processes created (fork_create_child(), i.e. task_create_internal's only
++ *        userland caller)
++ *   [8]  pid of that last created process
++ *   [9]  execve(): successes | failures << 16
++ *   [10] errno of the last execve(), low 16 bits
++ *   [11..15] reserved, still 0
++ *
++ * Writers only store: no branch, no return value and no wait is added anywhere.
++ */
++__asm__(".globl _native_boot_probe");
++__asm__(".zerofill __DATA, __bss, _native_boot_probe, 128, 3");
++/*
+  * D-24: on the DroidVM board the prelinked kext text is the only resident copy
+  * of the classes the boot-time virtio drivers derive from -- there is no kext
+  * directory on disk to reload them from after OSKextRemoveKextBootstrap()
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -481,8 +481,13 @@
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
+ 		extern volatile uint64_t native_boot_marker[16];
++		extern volatile uint64_t native_boot_probe[16];
+ 		unixnu_boot_beacon[0] = 0x554E583100000001ULL;
+ 		native_boot_marker[0] = 0x554E583100000001ULL;
++		/* DroidVM round 39: the nonce every other probe slot is keyed with.  ml_get_timebase()
++		 * is cntvct_el0 + this CPU's base, so the low 32 bits differ on every boot: a slot
++		 * written by an earlier boot cannot pass the 0x554E5831 ^ nonce test. */
++		native_boot_probe[0] = 0x554E583100000000ULL | (uint64_t)(uint32_t)ml_get_timebase();
+ 	}
+ 
+ 	machine_conf();
+--- a/bsd/kern/kern_fork.c
++++ b/bsd/kern/kern_fork.c
+@@ -490,6 +490,19 @@
+ 	/* Set child task process to child proc */
+ 	set_bsdtask_info(child_task, child_proc);
+ 
++	/* DroidVM round 39: "how many user processes exist, and which one was last".  8796 has no
++	 * task_create(); the call at line 470 above is task_create_internal(), whose only other
++	 * callers are task_init() (the kernel task) and the corpse dump, so counting here counts
++	 * exactly the processes a userland would fork.  p_pid is already in child_proc here, which
++	 * task_create_internal() itself cannot see.  Stores only. */
++	{
++		extern volatile uint64_t native_boot_probe[16];
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_forks = (uint32_t)native_boot_probe[7] + 1u;
++		native_boot_probe[7] = ((uint64_t)probe_magic << 32) | probe_forks;
++		native_boot_probe[8] = ((uint64_t)probe_magic << 32) | (uint32_t)proc_pid(child_proc);
++	}
++
+ 	/* Propagate CPU limit timer from parent */
+ 	if (timerisset(&child_proc->p_rlim_cpu)) {
+ 		task_vtimer_set(child_task, TASK_VTIMER_RLIM);
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4908,6 +4908,22 @@
+ 	muap.mac_p = USER_ADDR_NULL;
+ 	err = __mac_execve(p, &muap, retval);
+ 
++	/* DroidVM round 39: every execve() -- the syscall and the kernel's own launchd exec both
++	 * come through this two-line wrapper -- is counted once, successes in the low 16 bits of
++	 * slot 9 and failures in the high 16, with the returned errno in slot 10.  The counts are
++	 * selected arithmetically (cset, no branch) and the return value is untouched. */
++	{
++		extern volatile uint64_t native_boot_probe[16];
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_ok = (uint32_t)(err == 0);
++		uint64_t probe_slot = native_boot_probe[9];
++		uint32_t probe_yes = (uint32_t)(probe_slot & 0xFFFFu) + probe_ok;
++		uint32_t probe_no = (uint32_t)((probe_slot >> 16) & 0xFFFFu) + (probe_ok ^ 1u);
++		native_boot_probe[9] = ((uint64_t)probe_magic << 32) |
++		    ((uint64_t)(probe_no & 0xFFFFu) << 16) | (uint64_t)(probe_yes & 0xFFFFu);
++		native_boot_probe[10] = ((uint64_t)probe_magic << 32) | (uint32_t)(err & 0xFFFF);
++	}
++
+ 	return err;
+ }
+ 
