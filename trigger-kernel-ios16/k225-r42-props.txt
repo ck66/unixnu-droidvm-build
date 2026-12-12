@@ -1,0 +1,1 @@
+r42-props: publish DisplayAttributes + ElementType/ElementData, probe[15..18]

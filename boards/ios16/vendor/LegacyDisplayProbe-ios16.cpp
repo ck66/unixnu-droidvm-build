@@ -94,7 +94,7 @@ char native_legacy_client_class[64];
 // 0x554E5831 ^ nonce in its upper half, which is what makes a slot written by an earlier boot
 // (__bss is not zeroed by the loader) recognisable. Slots 1..6 are written from here, 0/7..10 from
 // the kernel; nothing here changes a decision, a return or a wait.
-extern volatile uint64_t native_boot_probe[16];
+extern volatile uint64_t native_boot_probe[24];
 #define NATIVE_PROBE_MAGIC (0x554E5831u ^ (uint32_t)native_boot_probe[0])
 #define NATIVE_PROBE_STAMP(slot,payload) \
     (native_boot_probe[slot] = ((uint64_t)NATIVE_PROBE_MAGIC << 32) | (uint64_t)((payload) & 0xFFFFFFFFu))
@@ -199,6 +199,25 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
         NATIVE_PROBE_STAMP(12,(uint32_t)native_boot_probe[12]+(uint32_t)(info==0u));
         NATIVE_PROBE_STAMP(13,(uint32_t)native_boot_probe[13]+(uint32_t)((info==43u)|(info==44u)|(info==56u)));
         NATIVE_PROBE_STAMP(14,(uint32_t)(native_boot_probe[14]|(1ull<<(info&31u))));
+    }
+}
+// Round 42, slots 15..18: the property layer.  NativeLegacyDisplay::publishDisplayModes() computes all
+// four words itself and only stores them here, so nothing in this file decides anything:
+//   which=0 -> [15] bitmap, bit0 TimingElements / 1 ColorElements / 2 DisplayAttributes /
+//                  3 IOMFBNumLayers setProperty returned true; bits 4..7 the same four keys read back
+//                  through getProperty afterwards.
+//   which=1 -> [16] number of those eight bits that are set ("published keys").
+//   which=2 -> [17] last property a consumer read from this service: 1 ColorElements, 2 TimingElements,
+//                  3 DisplayAttributes, 4 IOMFBNumLayers, 5 any other key, 0 none since boot.
+//   which=3 -> [18] DisplayAttributes' OSSerialize length in bytes after it was published (0: the
+//                  dictionary could not be serialised, or was never published).
+extern "C" void native_legacy_props(unsigned which,uint64_t value) {
+    switch(which){
+    case 0: NATIVE_PROBE_STAMP(15,(uint32_t)value);break;
+    case 1: NATIVE_PROBE_STAMP(16,(uint32_t)value);break;
+    case 2: NATIVE_PROBE_STAMP(17,(uint32_t)value);break;
+    case 3: NATIVE_PROBE_STAMP(18,(uint32_t)value);break;
+    default: break;
     }
 }
 void native_legacy_surface_rejected(uint64_t width,uint64_t height,uint32_t format,uint32_t planes,uint64_t stride,uint64_t allocation,uint64_t bytes) {

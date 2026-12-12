@@ -19,6 +19,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSSerialize.h>
 #include <pexpert/pexpert.h>
 extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
 extern "C" IOService *native_legacy_display_allocate(void);
@@ -71,6 +72,10 @@ extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
 // 5/6/7 a kick reached its request and validation, 8 finishTransfer, 9/10/11/12 retirement stages,
 // 13/14 verifySwap, 15/16 the family translator call, 17 the frame tick.
 extern "C" void native_legacy_ev(unsigned,unsigned);
+// Round 42 (property layer): the four slots this file writes straight through — 15 the setProperty /
+// read-back bitmap, 16 the number of keys published, 17 the last property a *consumer* read from this
+// service, 18 DisplayAttributes' serialised length. One store each, defined in LegacyDisplayProbe.
+extern "C" void native_legacy_props(unsigned,uint64_t);
 extern "C" void native_legacy_surface_dumped(void *);
 extern "C" {extern volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;
 extern volatile uint64_t native_legacy_ev_surface,native_legacy_ev_memory,native_legacy_ev_memory_len;
@@ -380,6 +385,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool primary=false;
     bool logicalPM=false;
     bool transferred=false;
+    // Round 42 (property layer): whether IOMFBNumLayers went in, and a re-entrancy flag so the
+    // read-back half of the round-42 probe bitmap does not stamp slot 17 as a *consumer* read.
+    bool layersPublished=false;
+    bool publishingProps=false;
     // Every request the validator accepted and the family has not retired yet. A client may submit swap N+1 while swap N is still on the GPU
     // (int-131: swap 3 was validated during swap 2's GPU copy and one remembered pointer lost swap 2, which then never retired and left
     // every wait on it busy), so more than one can be pending.
@@ -606,19 +615,42 @@ public:
     // and ColorElements.  Without them FBSDisplayMode has no caMode and SpringBoard traps in
     // FrontBoardServices with "FBSDisplayMode cannot be configured as requested : %@".
     // Publish one real mode: the GOP panel size at its refresh rate, 8-bit RGB, ID 1.
+    //
+    // Round 42 (property layer, build/round42/R42-PROPS.md §1): the 20F66 importer is
+    // __ZN10IOAVFamily... at 0xfffffff005b94568 in com.apple.iokit.IOAVFamily.  It reads, in this
+    // order, getProperty("ColorElements"), getProperty("TimingElements") and
+    // getProperty("DisplayAttributes"); the first two are safeMetaCast to OSArray (the same class
+    // slot 0xfffffff006dd2ff8 that AudioElements is cast to) and must answer getCount()!=0, the third
+    // is safeMetaCast to OSDictionary (the slot ProductAttributes uses, 0xfffffff006dd2e28).  A
+    // missing key, a wrong type or an empty array returns 0 from the whole importer (0x5b9468c:
+    // "mov w0,#0"), there is no partial success.  We used to publish only the first two, so the
+    // importer could never succeed.  Element dictionaries additionally carry the two keys Apple's
+    // own producer emits (0x5bed720 timing: ElementType 3 + 40-byte ElementData; 0x5bb8000 color:
+    // ElementType 1 + 32-byte ElementData) — a dict without ElementType is rejected outright by the
+    // one type-aware parser in that kext (0x5ba19f4 "cbz x0" -> return 0).
     void publishDisplayModes() {
         auto num=[](uint64_t value,unsigned bits=32)->OSNumber * {return OSNumber::withNumber(value,bits);};
         OSDictionary *color=OSDictionary::withCapacity(8);
         OSDictionary *horizontal=OSDictionary::withCapacity(4);
         OSDictionary *vertical=OSDictionary::withCapacity(4);
         OSDictionary *timing=OSDictionary::withCapacity(8);
+        OSDictionary *attrs=OSDictionary::withCapacity(4);
         OSArray *colors=OSArray::withCapacity(1);
         OSArray *timings=OSArray::withCapacity(1);
-        if(!color||!horizontal||!vertical||!timing||!colors||!timings)goto out;
+        if(!color||!horizontal||!vertical||!timing||!attrs||!colors||!timings)goto out;
+        publishingProps=true;
         {
             unsigned hz=native_legacy_refresh_hz();
             if(hz<1||hz>240)hz=60;
             const uint64_t rate=(uint64_t)hz<<16;
+            // ElementData for a colour element: the 32 bytes Apple's serializer at 0x5bb8000 packs
+            // out of the element it keeps at +0x20..+0x40 (depth, pixel encoding, colorimetry, EOTF,
+            // dynamic range, ID, two reserved words).  Keeping the same numbers here means the blob
+            // and the discrete keys below cannot disagree.
+            const uint32_t colorBlob[8]={8u,0u,1u,1u,0u,1u,0u,0u};
+            OSData *colorData=OSData::withBytes(colorBlob,sizeof(colorBlob));
+            color->setObject("ElementType",num(1));
+            if(colorData)color->setObject("ElementData",colorData);
             color->setObject("ID",num(1));color->setObject("PixelEncoding",num(0));
             color->setObject("Depth",num(8));color->setObject("Colorimetry",num(1));
             color->setObject("EOTF",num(1));color->setObject("DynamicRange",num(0));
@@ -628,20 +660,70 @@ public:
             horizontal->setObject("SyncRate",num(rate));horizontal->setObject("PreciseSyncRate",num(rate));
             vertical->setObject("Active",num(gDisplayHeight));vertical->setObject("Total",num(gDisplayHeight));
             vertical->setObject("SyncRate",num(rate));vertical->setObject("PreciseSyncRate",num(rate));
+            // ElementData for a timing element: 40 bytes, the size 0x5bed720 writes and 0x5bed858
+            // compares (timing elements are equal iff these 40 bytes are).
+            const uint32_t timingBlob[10]={gDisplayWidth,gDisplayWidth,(uint32_t)rate,
+                                           gDisplayHeight,gDisplayHeight,(uint32_t)rate,
+                                           (uint32_t)rate,0u,1u,0u};
+            OSData *timingData=OSData::withBytes(timingBlob,sizeof(timingBlob));
+            timing->setObject("ElementType",num(3));
+            if(timingData)timing->setObject("ElementData",timingData);
             timing->setObject("ID",num(1));timing->setObject("Score",num(1));
             timing->setObject("IsVirtual",kOSBooleanFalse);timing->setObject("IsOverscanned",kOSBooleanFalse);
             timing->setObject("HorizontalAttributes",horizontal);
             timing->setObject("VerticalAttributes",vertical);
             timing->setObject("ColorModes",colors);
             timings->setObject(timing);
-            setProperty("TimingElements",timings);
-            setProperty("ColorElements",colors);
-            IOLog("ios16: drv: published display mode %ux%u@%u caMode ids 1/1\n",
-                  (unsigned)gDisplayWidth,(unsigned)gDisplayHeight,hz);
+            // Round 42 probe[15] bits 0..3: did each of the four keys go in.
+            uint32_t bits=0,published=0;
+            bits|=setProperty("TimingElements",timings)?1u:0u;
+            bits|=setProperty("ColorElements",colors)?2u:0u;
+            // DisplayAttributes: the key we never published.  Apple's own publisher (0x5bd911c on the
+            // service, 0x5bd913c filling it) stores one dictionary holding Rotation / RotationIncrement
+            // / HardwareMirrorSupport / ColorDitherRemoval, so the same four keys are used here with the
+            // only values a GOP panel can claim.
+            attrs->setObject("Rotation",num(0));
+            attrs->setObject("RotationIncrement",num(0));
+            attrs->setObject("HardwareMirrorSupport",kOSBooleanFalse);
+            attrs->setObject("ColorDitherRemoval",kOSBooleanFalse);
+            bits|=setProperty("DisplayAttributes",attrs)?4u:0u;
+            bits|=layersPublished?8u:0u;
+            // bits 4..7 are the read-back half: the same four keys, asked of ourselves through
+            // getProperty, so a key that was accepted but then dropped by the property table shows up.
+            bits|=getProperty("TimingElements")?16u:0u;
+            bits|=getProperty("ColorElements")?32u:0u;
+            bits|=getProperty("DisplayAttributes")?64u:0u;
+            bits|=getProperty("IOMFBNumLayers")?128u:0u;
+            for(unsigned b=0;b<8;++b)if(bits&(1u<<b))published++;
+            unsigned attrsLength=0;
+            {OSSerialize *xml=OSSerialize::withCapacity(1024);
+             if(xml){if(attrs->serialize(xml))attrsLength=xml->getLength();OSSafeReleaseNULL(xml);}}
+            native_legacy_props(0,bits);
+            native_legacy_props(1,published);
+            native_legacy_props(3,attrsLength);
+            IOLog("ios16: drv: published display mode %ux%u@%u caMode ids 1/1 %u keys bits 0x%02x attrs %u B\n",
+                  (unsigned)gDisplayWidth,(unsigned)gDisplayHeight,hz,published,(unsigned)bits,attrsLength);
+            OSSafeReleaseNULL(colorData);OSSafeReleaseNULL(timingData);
         }
+        publishingProps=false;
 out:
-        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(colors);OSSafeReleaseNULL(timing);
+        OSSafeReleaseNULL(attrs);OSSafeReleaseNULL(timings);OSSafeReleaseNULL(colors);OSSafeReleaseNULL(timing);
         OSSafeReleaseNULL(vertical);OSSafeReleaseNULL(horizontal);OSSafeReleaseNULL(color);
+    }
+    // Round 42 probe[17]: which property a consumer actually asks this service for.  A read issued by
+    // publishDisplayModes itself (publishingProps) is not a consumer read and is not stamped.
+    OSObject *getProperty(const char *key) const override {
+        if(!publishingProps) {
+            unsigned id=5;
+            if(key){
+                if(!strcmp(key,"ColorElements"))id=1;
+                else if(!strcmp(key,"TimingElements"))id=2;
+                else if(!strcmp(key,"DisplayAttributes"))id=3;
+                else if(!strcmp(key,"IOMFBNumLayers"))id=4;
+            }
+            native_legacy_props(2,id);
+        }
+        return IORegistryEntry::getProperty(key);
     }
     bool start(IOService *provider) override {
         IOLog("ios16: drv: start provider=%p primary=%d mapping=%d\n",(void *)provider,(int)primary,(int)(bootMapping!=NULL));
@@ -669,7 +751,9 @@ out:
     void publishOneLayer() {
         OSDictionary *layers=OSDictionary::withCapacity(1);
         OSNumber *count=OSNumber::withNumber(1ULL,32);
-        if(layers && count && layers->setObject("MaxNumLayers",count))setProperty("IOMFBNumLayers",layers);
+        // Round 42 probe[15] bit 3: publishDisplayModes() runs right after this and reports whether
+        // the one-layer statement actually reached the property table.
+        layersPublished=layers && count && layers->setObject("MaxNumLayers",count) && setProperty("IOMFBNumLayers",layers);
         OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
     }
     bool startDisplay(IOService *provider) {

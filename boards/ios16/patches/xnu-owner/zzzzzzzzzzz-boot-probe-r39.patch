@@ -1,6 +1,6 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -292,6 +292,39 @@
+@@ -292,6 +292,43 @@
  __asm__(".globl _native_boot_marker");
  __asm__(".zerofill __DATA, __bss, _native_boot_marker, 128, 3");
  /*
@@ -30,12 +30,16 @@
 + *   [8]  pid of that last created process
 + *   [9]  execve(): successes | failures << 16
 + *   [10] errno of the last execve(), low 16 bits
-+ *   [11..15] reserved, still 0
++ *   [11] last selector the client sent, [12] selector-0 count, [13] 43|44|56 count,
++ *        [14] selector bitmap (round 41)
++ *   [15] property-layer bitmap, [16] published-key count, [17] last property a consumer
++ *        read from the display service, [18] DisplayAttributes' serialised length
++ *        (round 42) -- [19..23] reserved, still 0
 + *
 + * Writers only store: no branch, no return value and no wait is added anywhere.
 + */
 +__asm__(".globl _native_boot_probe");
-+__asm__(".zerofill __DATA, __bss, _native_boot_probe, 128, 3");
++__asm__(".zerofill __DATA, __bss, _native_boot_probe, 192, 3");
 +/*
   * D-24: on the DroidVM board the prelinked kext text is the only resident copy
   * of the classes the boot-time virtio drivers derive from -- there is no kext
@@ -46,7 +50,7 @@
  	{
  		extern volatile uint64_t unixnu_boot_beacon[8];
  		extern volatile uint64_t native_boot_marker[16];
-+		extern volatile uint64_t native_boot_probe[16];
++		extern volatile uint64_t native_boot_probe[24];
  		unixnu_boot_beacon[0] = 0x554E583100000001ULL;
  		native_boot_marker[0] = 0x554E583100000001ULL;
 +		/* DroidVM round 39: the nonce every other probe slot is keyed with.  ml_get_timebase()
@@ -68,7 +72,7 @@
 +	 * exactly the processes a userland would fork.  p_pid is already in child_proc here, which
 +	 * task_create_internal() itself cannot see.  Stores only. */
 +	{
-+		extern volatile uint64_t native_boot_probe[16];
++		extern volatile uint64_t native_boot_probe[24];
 +		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint32_t probe_forks = (uint32_t)native_boot_probe[7] + 1u;
 +		native_boot_probe[7] = ((uint64_t)probe_magic << 32) | probe_forks;
@@ -89,7 +93,7 @@
 +	 * slot 9 and failures in the high 16, with the returned errno in slot 10.  The counts are
 +	 * selected arithmetically (cset, no branch) and the return value is untouched. */
 +	{
-+		extern volatile uint64_t native_boot_probe[16];
++		extern volatile uint64_t native_boot_probe[24];
 +		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint32_t probe_ok = (uint32_t)(err == 0);
 +		uint64_t probe_slot = native_boot_probe[9];
