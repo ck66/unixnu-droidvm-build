@@ -625,9 +625,9 @@ public:
     // missing key, a wrong type or an empty array returns 0 from the whole importer (0x5b9468c:
     // "mov w0,#0"), there is no partial success.  We used to publish only the first two, so the
     // importer could never succeed.  Element dictionaries additionally carry the two keys Apple's
-    // own producer emits (0x5bed720 timing: ElementType 3 + 40-byte ElementData; 0x5bb8000 color:
-    // ElementType 1 + 32-byte ElementData) — a dict without ElementType is rejected outright by the
-    // one type-aware parser in that kext (0x5ba19f4 "cbz x0" -> return 0).
+    // own producer emits (0x5bba360 timing: ElementType 0 + 80-byte ElementData; 0x5bb8000
+    // colour: ElementType 1 + 32-byte ElementData) -- a dict without ElementType is rejected by
+    // the one type-aware parser in that kext (0x5ba19f4 "cbz x0" -> 0, 0x5ba1a04 "cmp w0,#2").
     void publishDisplayModes() {
         auto num=[](uint64_t value,unsigned bits=32)->OSNumber * {return OSNumber::withNumber(value,bits);};
         OSDictionary *color=OSDictionary::withCapacity(8);
@@ -643,11 +643,12 @@ public:
             unsigned hz=native_legacy_refresh_hz();
             if(hz<1||hz>240)hz=60;
             const uint64_t rate=(uint64_t)hz<<16;
-            // ElementData for a colour element: the 32 bytes Apple's serializer at 0x5bb8000 packs
-            // out of the element it keeps at +0x20..+0x40 (depth, pixel encoding, colorimetry, EOTF,
-            // dynamic range, ID, two reserved words).  Keeping the same numbers here means the blob
-            // and the discrete keys below cannot disagree.
-            const uint32_t colorBlob[8]={8u,0u,1u,1u,0u,1u,0u,0u};
+            // A colour element: ElementType 1 and a 32-byte ElementData, the shape Apple's own
+            // colour-element serializer emits (0x5bb8000: "mov w2,#1" for ElementType, then
+            // ElementData from element+0x20 for 0x20 bytes, order Depth(+0x20), PixelEncoding(+0x24),
+            // DynamicRange(+0x28), Colorimetry(+0x2c), EOTF(+0x30)).  These words repeat the discrete
+            // keys below, so the blob and the keys cannot disagree.
+            const uint32_t colorBlob[8]={8u,0u,0u,1u,1u,0u,0u,0u};
             OSData *colorData=OSData::withBytes(colorBlob,sizeof(colorBlob));
             color->setObject("ElementType",num(1));
             if(colorData)color->setObject("ElementData",colorData);
@@ -660,13 +661,17 @@ public:
             horizontal->setObject("SyncRate",num(rate));horizontal->setObject("PreciseSyncRate",num(rate));
             vertical->setObject("Active",num(gDisplayHeight));vertical->setObject("Total",num(gDisplayHeight));
             vertical->setObject("SyncRate",num(rate));vertical->setObject("PreciseSyncRate",num(rate));
-            // ElementData for a timing element: 40 bytes, the size 0x5bed720 writes and 0x5bed858
-            // compares (timing elements are equal iff these 40 bytes are).
-            const uint32_t timingBlob[10]={gDisplayWidth,gDisplayWidth,(uint32_t)rate,
-                                           gDisplayHeight,gDisplayHeight,(uint32_t)rate,
-                                           (uint32_t)rate,0u,1u,0u};
+            // A timing element: ElementType 0 and an 80-byte ElementData, the shape Apple's timing
+            // serializer emits (0x5bba360: "mov x2,#0" for ElementType, then ElementData from the
+            // element's first byte for 0x50 bytes -- the same serializer that fills ColorModes and,
+            // through 0x5bc2138, HorizontalAttributes/VerticalAttributes, i.e. the key set below).
+            // These 20 words are this panel's geometry and rate in the order the keys publish them.
+            const uint32_t timingBlob[20]={gDisplayWidth,gDisplayWidth,(uint32_t)rate,(uint32_t)rate,
+                                           gDisplayHeight,gDisplayHeight,(uint32_t)rate,(uint32_t)rate,
+                                           (uint32_t)rate,gDisplayWidth,gDisplayHeight,1u,
+                                           0u,0u,0u,0u,0u,0u,0u,0u};
             OSData *timingData=OSData::withBytes(timingBlob,sizeof(timingBlob));
-            timing->setObject("ElementType",num(3));
+            timing->setObject("ElementType",num(0));
             if(timingData)timing->setObject("ElementData",timingData);
             timing->setObject("ID",num(1));timing->setObject("Score",num(1));
             timing->setObject("IsVirtual",kOSBooleanFalse);timing->setObject("IsOverscanned",kOSBooleanFalse);
