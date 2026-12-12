@@ -1,0 +1,1 @@
+round37 (r37-toolchain): take LLVM from the preinstalled llvm@18 keg instead of brew-building llvm on macos-15-intel (2026-12-12)

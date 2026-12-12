@@ -69,7 +69,47 @@ jobs:
       - name: Toolchain
         run: |
           set -euo pipefail
-          brew install llvm dtc mtools gnu-sed pkg-config meson bison flex xz
+          # Homebrew publishes no x86_64 macOS bottles any more (formulae.brew.sh lists only
+          # arm64_* / *_linux tags for llvm, xz, flex, mtools), so on macos-15-intel the old
+          # `brew install llvm` compiles LLVM *and* its whole dependency chain from source:
+          # run 48930187706 sat in it 38 min (attempt 1) and 46 min (attempt 2), still inside
+          # python@3.15, and never reached the kernel.  The image already carries Homebrew
+          # LLVM 18.1.8 as `llvm@18`, and the only thing this build takes from LLVM is
+          # llvm-objcopy, so use that keg and never build LLVM here.
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
+                 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_ANALYTICS=1
+          # Bottle first: dtc/gnu-sed/bison have x86_64 `sonoma` bottles and meson ships an
+          # `all` bottle, so --force-bottle takes them in seconds and turns a missing bottle
+          # into an immediate error instead of a silent source build.  mtools, flex and xz
+          # have no bottle at all and fall through to their own short source builds.
+          for f in dtc mtools gnu-sed pkg-config meson bison flex xz; do
+            if brew list --versions "$f" >/dev/null 2>&1; then echo "present: $f"; continue; fi
+            brew install --force-bottle "$f" || brew install "$f"
+          done
+          # LLVM: preinstalled keg, no install; Xcode's own llvm-objcopy is the fallback.
+          LLVM_KEG="$(brew --prefix llvm@18 2>/dev/null || true)"
+          if [ -z "$LLVM_KEG" ] || [ ! -x "$LLVM_KEG/bin/llvm-objcopy" ]; then
+            XC="$(xcrun --find llvm-objcopy 2>/dev/null || true)"
+            if [ -n "$XC" ]; then LLVM_KEG="$(dirname "$(dirname "$XC")")"; fi
+          fi
+          if [ ! -x "$LLVM_KEG/bin/llvm-objcopy" ]; then
+            echo "::error::no llvm-objcopy on this image (llvm@18 keg missing)"; exit 1
+          fi
+          echo "llvm: $LLVM_KEG -- $("$LLVM_KEG/bin/llvm-objcopy" --version | head -1)"
+          echo "$LLVM_KEG/bin" >> "$GITHUB_PATH"
+          # build-native-legacy-display-ios16.py and build-hid-input-ios16.py find LLVM with
+          # `brew --prefix llvm` and run its llvm-objcopy.  Answer that one query with the
+          # preinstalled keg; every other brew call still reaches the real Homebrew.
+          REAL_BREW="$(command -v brew)"
+          mkdir -p "$RUNNER_TEMP/toolchain-bin"
+          {
+            echo '#!/bin/bash'
+            echo "if [ \"\$1\" = --prefix ] && [ \"\$2\" = llvm ]; then echo \"$LLVM_KEG\"; exit 0; fi"
+            echo "exec \"$REAL_BREW\" \"\$@\""
+          } > "$RUNNER_TEMP/toolchain-bin/brew"
+          chmod +x "$RUNNER_TEMP/toolchain-bin/brew"
+          echo "$RUNNER_TEMP/toolchain-bin" >> "$GITHUB_PATH"
+          echo "compiler: $(xcrun --find clang) -- $(clang --version | head -1)"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
       - name: Install the iOS 16 board
