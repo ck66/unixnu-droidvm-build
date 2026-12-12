@@ -1,0 +1,208 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -272,6 +272,26 @@
+ __asm__(".globl _unixnu_boot_beacon4");
+ __asm__(".zerofill __DATA, __bss, _unixnu_boot_beacon4, 64, 3");
+ /*
++ * Round 38: one array that answers "how far did the boot get" with a single 128-byte
++ * read.  The earlier arrays stay exactly as they are (the host still keys on them) and
++ * this one is appended after them in the same __DATA,__bss, so nothing already laid
++ * out moves by a byte -- the rule every round since 10 followed.  Every writer stamps
++ * only its own slot with a distinct magic and never branches, returns or waits:
++ *
++ *   [0]  1  machine_startup() entered           [1]  2  kernel_bootstrap() entered
++ *   [2]  3  console_init() entered              [3]  4  bsd_init() entered
++ *   [4]  5  IOKitBSDInit() entered              [5]  6  IOKitBSDInit() about to return
++ *   [6]  7  native_owner_cache_prepare() done   [7]  8  native_owner_data_prepare() done
++ *   [8]  9  load_init_program() entered         [9] 10  about to execve /sbin/launchd
++ *   [10] 11  that execve() returned             [11] 12  bsd_init() about to return
++ *   [12]     the execve() errno, low 8 bits
++ *   [13]     watchdog: __builtin_return_address(0) at the "Interrupts held disabled" panic
++ *   [14]     watchdog: the thread_t that held interrupts disabled
++ *   [15]     watchdog: how long they had been disabled, in nanoseconds
++ */
++__asm__(".globl _native_boot_marker");
++__asm__(".zerofill __DATA, __bss, _native_boot_marker, 128, 3");
++/*
+  * D-24: on the DroidVM board the prelinked kext text is the only resident copy
+  * of the classes the boot-time virtio drivers derive from -- there is no kext
+  * directory on disk to reload them from after OSKextRemoveKextBootstrap()
+@@ -500,7 +520,9 @@
+ 	/* DroidVM boot beacon: milestone 2 -- kernel_bootstrap() reached, KVA + pmap live. */
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
++		extern volatile uint64_t native_boot_marker[16];
+ 		unixnu_boot_beacon[1] = 0x554E583100000002ULL;
++		native_boot_marker[1] = 0x554E583100000002ULL;
+ 	}
+ 
+ 	printf("%s\n", version); /* log kernel version */
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -480,7 +480,9 @@
+ 	 * finished; see boards/ios16/patches/xnu-owner/zzzzzzzzz-boot-beacon.patch. */
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
++		extern volatile uint64_t native_boot_marker[16];
+ 		unixnu_boot_beacon[0] = 0x554E583100000001ULL;
++		native_boot_marker[0] = 0x554E583100000001ULL;
+ 	}
+ 
+ 	machine_conf();
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -189,7 +189,9 @@
+ 	/* DroidVM boot beacon: milestone 3 -- console/kprintf path initialised. */
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
++		extern volatile uint64_t native_boot_marker[16];
+ 		unixnu_boot_beacon[2] = 0x554E583100000003ULL;
++		native_boot_marker[2] = 0x554E583100000003ULL;
+ 	}
+ 
+ 	if (console_ring.len != 0) {
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -501,7 +501,9 @@
+ 	/* DroidVM boot beacon: milestone 4 -- bsd_init() entered (Mach IPC + BSD bridge). */
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
++		extern volatile uint64_t native_boot_marker[16];
+ 		unixnu_boot_beacon[3] = 0x554E583100000004ULL;
++		native_boot_marker[3] = 0x554E583100000004ULL;
+ 	}
+ 
+ 	throttle_init();
+@@ -1150,6 +1152,14 @@
+ 
+ 	load_init_program(p);
+ 	lock_trace = 1;
++
++	/* DroidVM round 38: milestone 12 -- bsd_init() is one statement from returning, which
++	 * only happens when load_init_program() got past execing launchd (it panics otherwise).
++	 * The next thing this CPU does is kernel_bootstrap_thread() falling into the idle loop. */
++	{
++		extern volatile uint64_t native_boot_marker[16];
++		native_boot_marker[11] = 0x554E58310000000CULL;
++	}
+ }
+ 
+ kern_return_t
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -107,12 +107,14 @@
+ #endif
+ 
+ extern "C" volatile uint64_t unixnu_boot_beacon[8];
++extern "C" volatile uint64_t native_boot_marker[16];
+ 
+ kern_return_t
+ IOKitBSDInit( void )
+ {
+ 	/* DroidVM boot beacon: milestone 5 -- IOKitBSDInit() entered, IOService is up. */
+ 	unixnu_boot_beacon[4] = 0x554E583100000005ULL;
++	native_boot_marker[4] = 0x554E583100000005ULL;
+ 
+ 	IOService::publishResource("IOBSD");
+ 
+@@ -123,6 +125,7 @@
+ 	/* DroidVM boot beacon: milestone 6 -- IOKit up and about to return into bsd_init()'s
+ 	 * legacy display probe; the last xnu-side point before the display driver starts. */
+ 	unixnu_boot_beacon[5] = 0x554E583100000006ULL;
++	native_boot_marker[5] = 0x554E583100000006ULL;
+ 
+ 	return kIOReturnSuccess;
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6990,6 +6990,14 @@
+ 	native_owner_cache_authorized = cache_authorized;
+ 	native_owner_cache_status = error;
+ 	native_owner_cache_checkpoint(error, cache_authorized);
++
++	/* DroidVM round 38: milestone 7 -- the owner SystemOS cache mount is done.  Every path
++	 * in this function reaches this return, so the magic means "the cache chain finished",
++	 * not necessarily "it succeeded"; native_owner_cache_stage/status carry the verdict. */
++	{
++		extern volatile uint64_t native_boot_marker[16];
++		native_boot_marker[6] = 0x554E583100000007ULL;
++	}
+ 	return error;
+ }
+ #endif
+@@ -7120,6 +7128,13 @@
+ done:
+ 	if (data_root) vnode_put(data_root);
+ 	native_owner_data_status = error;
++
++	/* DroidVM round 38: milestone 8 -- the scratch Data mount attempt is over (same
++	 * reading rule as milestone 7: the magic says "done", data_stage says "how well"). */
++	{
++		extern volatile uint64_t native_boot_marker[16];
++		native_boot_marker[7] = 0x554E583100000008ULL;
++	}
+ 	return error;
+ }
+ #endif
+@@ -7204,7 +7219,22 @@
+ 	 */
+ 	set_security_token(p);
+ 
+-	return execve(p, &init_exec_args, retval);
++	/* DroidVM round 38: milestones 10 and 11 -- the one execve() that starts launchd.
++	 * Slot 10 is stamped immediately before the call and slot 11 immediately after it
++	 * returns, so "10 without 11" means execve() itself never came back (it is inside
++	 * the Mach-O load path or the image activator) while "11 with an errno" means it
++	 * refused and the caller is about to panic with that errno.  The errno goes into
++	 * slot 12, the one right after, as the low 8 bits of the returned int; the return
++	 * itself is unchanged -- old: return execve(...), new: identical value via a local. */
++	{
++		extern volatile uint64_t native_boot_marker[16];
++		int exec_error;
++		native_boot_marker[9] = 0x554E58310000000AULL;
++		exec_error = execve(p, &init_exec_args, retval);
++		native_boot_marker[10] = 0x554E58310000000BULL;
++		native_boot_marker[12] = (uint64_t)(unsigned)(exec_error & 0xff);
++		return exec_error;
++	}
+ }
+ 
+ static const char * init_programs[] = {
+@@ -7255,6 +7285,14 @@
+ 	mach_vm_offset_t scratch_addr = 0;
+ 	mach_vm_size_t map_page_size = vm_map_page_size(map);
+ 
++	/* DroidVM round 38: milestone 9 -- load_init_program() entered: the BSD side is
++	 * complete enough that process 1 is being manufactured.  (There is no
++	 * load_init_program_task() in 8796; this is the function that name refers to.) */
++	{
++		extern volatile uint64_t native_boot_marker[16];
++		native_boot_marker[8] = 0x554E583100000009ULL;
++	}
++
+ 	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);
+ 	user_addr_t init_envp = USER_ADDR_NULL;
+ #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -886,6 +886,20 @@
+ 		}
+ #endif // MONOTONIC
+ 
++		/*
++		 * DroidVM round 38: the 16.5 boot dies inside this watchdog with the console
++		 * already dead, so publish the three words that still mean something at the point
++		 * of death: where the CPU was, which thread was holding interrupts disabled and for
++		 * how long.  Stores only -- the panic below is untouched, still taken on the same
++		 * condition with the same message.
++		 */
++		{
++			extern volatile uint64_t native_boot_marker[16];
++			native_boot_marker[13] = (uint64_t)(uintptr_t)__builtin_return_address(0);
++			native_boot_marker[14] = (uint64_t)(uintptr_t)thread;
++			native_boot_marker[15] = time_elapsed_ns;
++		}
++
+ 		if (is_int_handler) {
+ 			panic("Processing of an interrupt (type = %u, handler address = %p, vector = %p) "
+ 			    "took %llu nanoseconds (start = %llu, now = %llu, timeout = %llu ns%s)",
