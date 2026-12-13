@@ -192,7 +192,7 @@
  	}
  	kfree_type(struct nameidata, ndp);
  
-@@ -7624,6 +7788,141 @@
+@@ -7624,6 +7788,147 @@
  	}
  #endif
  
@@ -266,6 +266,8 @@
 +				if (probe_devvp != NULLVP) {
 +					native_boot_probe46[8] = ((uint64_t)probe_magic << 32) |
 +					    (uint64_t)((uint32_t)vnode_specrdev(probe_devvp));
++					/* vfs_devvp() takes an iocount; hand it back. */
++					vnode_put(probe_devvp);
 +				}
 +				probe_covered = vfs_vnodecovered(probe_mount);
 +				if (probe_covered != NULLVP) {
@@ -316,6 +318,7 @@
 +			if (probe_devvp != NULLVP) {
 +				native_boot_probe46[22] = ((uint64_t)probe_magic << 32) |
 +				    (uint64_t)((uint32_t)vnode_specrdev(probe_devvp));
++				vnode_put(probe_devvp);
 +			}
 +			vnode_put(probe_vp);
 +			probe_vp = NULLVP;
@@ -325,6 +328,9 @@
 +		native_boot_probe46[23] = ((uint64_t)probe_magic << 32) |
 +		    (uint64_t)((uint32_t)((probe_devvp != NULLVP) ?
 +		    vnode_specrdev(probe_devvp) : (dev_t)NODEV));
++		if (probe_devvp != NULLVP) {
++			vnode_put(probe_devvp);
++		}
 +		native_boot_probe46[21] = ((uint64_t)probe_magic << 32) |
 +		    (uint64_t)((uint32_t)native_owner_cache_mounted_device);
 +		native_boot_probe46[20] = ((uint64_t)probe_magic << 32) | 1u;
