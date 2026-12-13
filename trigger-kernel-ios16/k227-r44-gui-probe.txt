@@ -1,1 +1,1 @@
-r44-gui-probe v2: pure-addition hunks only (third array native_boot_probe44, 16 slots); v1 deleted lines and the last-resort -C0 pass re-applied it into a nested function
+r44-gui-probe v3: the success-counter block was missing its extern native_boot_probe[32] (compile error at kern_exec.c:4973); every probe_magic site now declares both arrays

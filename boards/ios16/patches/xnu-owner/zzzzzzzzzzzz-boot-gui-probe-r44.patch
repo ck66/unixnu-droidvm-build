@@ -147,7 +147,7 @@
  
  #if DEVELOPMENT || DEBUG
  	/*
-@@ -4922,6 +4964,62 @@
+@@ -4922,6 +4964,63 @@
  		native_boot_probe[9] = ((uint64_t)probe_magic << 32) |
  		    ((uint64_t)(probe_no & 0xFFFFu) << 16) | (uint64_t)(probe_yes & 0xFFFFu);
  		native_boot_probe[10] = ((uint64_t)probe_magic << 32) | (uint32_t)(err & 0xFFFF);
@@ -156,6 +156,7 @@
 +	/* DroidVM round 44: success counter and, on failure only, which path and which errno.
 +	 * Separate slots from round 39's [9]/[10] so slots 0..31 keep their meaning. */
 +	{
++		extern volatile uint64_t native_boot_probe[32];
 +		extern volatile uint64_t native_boot_probe44[16];
 +		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint32_t probe_ok = (uint32_t)(err == 0);
