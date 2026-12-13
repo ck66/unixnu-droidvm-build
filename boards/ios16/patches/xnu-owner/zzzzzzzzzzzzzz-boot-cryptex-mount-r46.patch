@@ -1,0 +1,336 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -901,6 +901,65 @@
+ extern int use_panic_on_proc_spawn_fail;
+ #endif
+ 
++/* DroidVM round 46: the cryptex-mount probe.  Declared here, in the translation unit that
++ * also writes it, rather than in osfmk/kern/startup.c next to the three earlier arrays:
++ * that neighbourhood is where rounds 39/44/45 insert, and an insertion between their added
++ * lines makes their reverse check fail on the harness's second pass.  .zerofill puts it in
++ * __DATA,__bss like the others; the high 32 bits of every slot carry 0x554E5831 ^ nonce
++ * (nonce = native_boot_probe[0]; the loader does not zero __bss, so an un-stamped value is
++ * last boot's), the low 32 bits carry the payload.
++ *
++ *   [0..7]  mount point path the VFS reports for the mount that holds /private/preboot --
++ *           the SystemOS cryptex, which this port mounts by a constant in
++ *           native_owner_cache_prepare().  32 bytes, four ASCII characters per slot, little
++ *           endian:  byte(i) = (slot[i / 4] >> (8 * (i % 4))) & 0xFF,  i = 0 .. 31.
++ *   [8]     that mount's device number, vnode_specrdev(vfs_devvp(mp)) (struct mount has no
++ *           mnt_dev in 8796); 0xFFFFFFFF when the mount has no device vnode.
++ *   [9]     errno  /System/Cryptexes/OS                    (round 45's [12])
++ *   [10]    errno  /System/Cryptexes/App                   (round 45's [13])
++ *   [11]    errno  /private/preboot/Cryptexes/OS    -- where 20F66's own kernel looks
++ *   [12]    errno  /private/preboot/Cryptexes/App
++ *   [13]    errno  /System/Library/Cryptexes/OS
++ *   [14]    errno  /System/Cryptexes/OS/System/Library/CoreServices/SpringBoard.app/SpringBoard
++ *   [15]    errno  /private/preboot/System/Library/CoreServices/SpringBoard.app/SpringBoard
++ *   [16]    errno  /private/preboot/usr/lib/libobjc-trampolines.dylib  (bind_file's target)
++ *   [17]    errno  /private/preboot/usr/lib                            (bind_lookup's target)
++ *   [18]    errno  /private/preboot/Cryptexes   -- does the mounted volume carry a Cryptexes
++ *           directory at all, i.e. was the volume mounted one level too high?
++ *           0 = resolved, 2 = ENOENT, 13 = EACCES, 20 = ENOTDIR, 62 = ELOOP.
++ *   [19]    low 16: length of the string in [0..7] (strlen + 1); bits 16..19: where it came
++ *           from -- 1 = vn_getpath() on the mounted root vnode, 2 = vn_getpath() on the
++ *           covered vnode (the mount point as the VFS records it), 8 = vn_getpath() failed.
++ *   [20]    marker, payload 1: the block ran (0 or stale = it did not; everything else void)
++ *   [21]    native_owner_cache_mounted_device, the owner chain's own record of what it
++ *           mounted (rounds 30/33 read 0x01000004 here)
++ *   [22]    device number of the mount holding /System/Cryptexes
++ *   [23]    device number of rootvnode's mount, so [8] and [22] can be read against the root
++ *   [24]    exec ATTEMPTS: one increment per exec_activate_image() call
++ *   [25]    exec ACTIVATED: one increment per Mach-O activation that reached the single
++ *           success-path set_proc_name() in exec_mach_imgact()
++ *   [26]    exec FAILED: one increment per exec_activate_image() call returning non-zero
++ *   [27]    bitmap over the 24 names below (bits 0..23) | min(hit count, 255) << 24
++ *   [28]    exact hit count, low 16 bits
++ *   [29]    payload 24: the size of the name table, so a reader never counts the names
++ *   [30..63] reserved, must stay 0
++ *
++ * Why [24..26] replace round 45's numbers instead of adding to them: round 45 counted
++ * execve() entries inside execve(), and the guest read 2 while set_proc_name() counted 719.
++ * Both readings were right and neither was the number the question needed.  posix_spawn()
++ * reaches exec_activate_image() directly (kern_exec.c:4136) and never calls execve(), and
++ * set_proc_name() is called from ~25 sites in __mac_execve()/exec_mach_imgact()/
++ * mach_loader.c, most of them error paths that name the process after the binary it failed
++ * to become.  So: attempts at the funnel both syscalls share, activations at the one
++ * success-path name-set, failures at the one return.  Each has exactly one write site.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_PROBE46
++#define DROIDVM_NATIVE_BOOT_PROBE46 1
++__asm__(".globl _native_boot_probe46");
++__asm__(".zerofill __DATA, __bss, _native_boot_probe46, 512, 3");
++#endif
++
++
+ void
+ set_proc_name(struct image_params *imgp, proc_t p)
+ {
+@@ -1983,6 +2042,71 @@
+ 	p->p_acflag &= ~AFORK;
+ 
+ 	set_proc_name(imgp, p);
++
++	/* DroidVM round 46: exec ACTIVATED (slot [25]) and the name bitmap ([27]/[28]),
++	 * written at the one place where a Mach-O image that really was mapped gets its final
++	 * name -- the success path of exec_mach_imgact().  Rounds 44/45 wrote their bitmap
++	 * inside set_proc_name() itself, which is called from ~25 sites, most of them error
++	 * paths, so a bit there meant "some stage named the process", not "this binary ran".
++	 * Here a bit means the activation completed and p_comm is the name we expect; [25]
++	 * counts the same event, so [24] - [25] - [26] is the number of execs that neither
++	 * activated nor failed (an interpreted path, or the point-of-no-return pretend
++	 * success).  Bit order below; [29] carries the table size so nobody counts the names. */
++#ifndef NATIVE_BOOT_PROBE46_EXEC_NAMED
++#define NATIVE_BOOT_PROBE46_EXEC_NAMED 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe46[64];
++		static const char *const probe_names46[24] = {
++			"launchd",         /* 0  */
++			"backboardd",      /* 1  */
++			"SpringBoard",     /* 2  */
++			"runningboardd",   /* 3  */
++			"thermalmonitord", /* 4  */
++			"configd",         /* 5  */
++			"logd",            /* 6  */
++			"watchdogd",       /* 7  */
++			"WindowServer",    /* 8  */
++			"assertiond",      /* 9  */
++			"lockdownd",       /* 10 */
++			"symptomsd",       /* 11 */
++			"xpcproxy",        /* 12 */
++			"launchctl",       /* 13 */
++			"distnoted",       /* 14 */
++			"opendirectoryd",  /* 15 */
++			"amfid",           /* 16 */
++			"powerd",          /* 17 */
++			"sandboxd",        /* 18 */
++			"wifid",           /* 19 */
++			"mediaserverd",    /* 20 */
++			"notifyd",         /* 21 */
++			"cfprefsd",        /* 22 */
++			"UserEventAgent",  /* 23 */
++		};
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_bits = (uint32_t)(native_boot_probe46[27] & 0xFFFFFFu);
++		uint32_t probe_sat = (uint32_t)((native_boot_probe46[27] >> 24) & 0xFFu);
++		uint32_t probe_exact = (uint32_t)(native_boot_probe46[28] & 0xFFFFu);
++		uint32_t probe_i;
++
++		for (probe_i = 0; probe_i < 24u; probe_i++) {
++			if (strcmp(p->p_comm, probe_names46[probe_i]) == 0) {
++				probe_bits |= (uint32_t)1u << probe_i;
++				if (probe_sat < 255u) {
++					probe_sat++;
++				}
++				probe_exact++;
++			}
++		}
++		native_boot_probe46[27] = ((uint64_t)probe_magic << 32) |
++		    ((uint64_t)(probe_sat & 0xFFu) << 24) | (uint64_t)(probe_bits & 0xFFFFFFu);
++		native_boot_probe46[28] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)(probe_exact & 0xFFFFu);
++		native_boot_probe46[29] = ((uint64_t)probe_magic << 32) | 24u;
++		native_boot_probe46[25] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)((((uint32_t)(native_boot_probe46[25] & 0xFFFFu) + 1u) & 0xFFFFu));
++	}
++#endif
+ 
+ #if CONFIG_SECLUDED_MEMORY
+ 	if (secluded_for_apps &&
+@@ -2201,6 +2325,25 @@
+ 	int itercount = 0;
+ 	proc_t p = vfs_context_proc(imgp->ip_vfs_context);
+ 
++	/* DroidVM round 46: exec ATTEMPTS, slot [24], one increment per call of the single
++	 * funnel every image activation in 8796 goes through: execve() arrives here via
++	 * __mac_execve(), and posix_spawn() arrives here directly at kern_exec.c:4136 without
++	 * ever touching execve().  Round 45's execve() counter read 2 while set_proc_name()
++	 * counted 719 for exactly that reason -- the GUI binaries are spawned, not execve()d.
++	 * One increment, one site; the guard only swallows the harness's duplicate copy. */
++#ifndef NATIVE_BOOT_PROBE46_EXEC_ENTRY
++#define NATIVE_BOOT_PROBE46_EXEC_ENTRY 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe46[64];
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_attempts = (uint32_t)(native_boot_probe46[24] & 0xFFFFu) + 1u;
++
++		native_boot_probe46[24] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)(probe_attempts & 0xFFFFu);
++	}
++#endif
++
+ 	/*
+ 	 * For exec, the translock needs to be taken on old proc and not
+ 	 * on new shadow proc.
+@@ -2370,6 +2513,27 @@
+ 	}
+ 	if (imgp->ip_ndp) {
+ 		nameidone(imgp->ip_ndp);
++	}
++
++	if (error != 0) {
++		/* DroidVM round 46: exec FAILED, slot [26], at the single return of
++		 * exec_activate_image().  Every failing branch -- bad_notrans, bad, the ENOEXEC
++		 * "no activator claimed it" -- converges there, so one increment per failed
++		 * attempt and no branch left out.  With [24] in the same function and [25] in the
++		 * activator, the three numbers are comparable without any arithmetic assumption. */
++#ifndef NATIVE_BOOT_PROBE46_EXEC_FAIL
++#define NATIVE_BOOT_PROBE46_EXEC_FAIL 1
++		{
++			extern volatile uint64_t native_boot_probe[32];
++			extern volatile uint64_t native_boot_probe46[64];
++			uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++			uint32_t probe_failures =
++			    (uint32_t)(native_boot_probe46[26] & 0xFFFFu) + 1u;
++
++			native_boot_probe46[26] = ((uint64_t)probe_magic << 32) |
++			    (uint64_t)(probe_failures & 0xFFFFu);
++		}
++#endif
+ 	}
+ 	kfree_type(struct nameidata, ndp);
+ 
+@@ -7624,6 +7788,141 @@
+ 	}
+ #endif
+ 
++	/* DroidVM round 46: where the SystemOS cryptex actually is.  Round 45 measured the
++	 * namespace; this one measures the mount.  The owner chain names its mount point with
++	 * a constant ("/private/preboot"), and 20F66's own kernel asks for the cryptex one
++	 * level lower: bsd/vm/vm_unix.c:410-434 lists both /System/Cryptexes/OS and
++	 * /private/preboot/Cryptexes/OS, and :2536-2538 names PREBOOT_CRYPTEX_PATH
++	 * /private/preboot/Cryptexes -- i.e. the volume belongs at the preboot root's
++	 * Cryptexes/OS child, and /System/Cryptexes/OS is the root volume's way in.  Slots
++	 * [0..23] of native_boot_probe46 (layout next to its declaration): the mount point the
++	 * VFS reports for the mount holding /private/preboot, that mount's device, ten path
++	 * lookups, the origin of the path string, and the owner chain's own device record.
++	 *
++	 * Reads only: every vnode_lookup() and vfs_vnodecovered() result is put back, no branch
++	 * depends on any value, nothing panics or returns.  Guarded so the harness's second
++	 * application of this patch preprocesses the copy away -- a duplicate copy would
++	 * redeclare every local in the same scope and fail the build. */
++#ifndef NATIVE_BOOT_PROBE46_NSVIEW
++#define NATIVE_BOOT_PROBE46_NSVIEW 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe46[64];
++		static const char *const probe_paths46[10] = {
++			"/System/Cryptexes/OS",
++			"/System/Cryptexes/App",
++			"/private/preboot/Cryptexes/OS",
++			"/private/preboot/Cryptexes/App",
++			"/System/Library/Cryptexes/OS",
++			"/System/Cryptexes/OS/System/Library/CoreServices/SpringBoard.app/SpringBoard",
++			"/private/preboot/System/Library/CoreServices/SpringBoard.app/SpringBoard",
++			"/private/preboot/usr/lib/libobjc-trampolines.dylib",
++			"/private/preboot/usr/lib",
++			"/private/preboot/Cryptexes",
++		};
++		vfs_context_t probe_ctx = vfs_context_current();
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		char probe_path[64];
++		int probe_plen = 0;
++		int probe_err;
++		uint32_t probe_len = 0;
++		uint32_t probe_flags = 0;
++		uint32_t probe_i;
++		uint32_t probe_j;
++		uint32_t probe_k;
++		uint32_t probe_word;
++		uint32_t probe_byte;
++		vnode_t probe_vp;
++		vnode_t probe_covered;
++		vnode_t probe_devvp;
++		mount_t probe_mount;
++
++		probe_path[0] = 0;
++		for (probe_i = 0; probe_i < 10u; probe_i++) {
++			probe_vp = NULLVP;
++			probe_err = vnode_lookup(probe_paths46[probe_i], 0, &probe_vp, probe_ctx);
++			native_boot_probe46[9 + probe_i] = ((uint64_t)probe_magic << 32) |
++			    (uint64_t)((uint32_t)probe_err & 0xFFFFu);
++			if (probe_vp != NULLVP) {
++				vnode_put(probe_vp);
++				probe_vp = NULLVP;
++			}
++		}
++		/* The mount that holds /private/preboot, its device, and its mount point path. */
++		probe_vp = NULLVP;
++		probe_err = vnode_lookup("/private/preboot", 0, &probe_vp, probe_ctx);
++		if (probe_err == 0 && probe_vp != NULLVP) {
++			probe_mount = vnode_mount(probe_vp);
++			if (probe_mount != NULL) {
++				probe_devvp = vfs_devvp(probe_mount);
++				if (probe_devvp != NULLVP) {
++					native_boot_probe46[8] = ((uint64_t)probe_magic << 32) |
++					    (uint64_t)((uint32_t)vnode_specrdev(probe_devvp));
++				}
++				probe_covered = vfs_vnodecovered(probe_mount);
++				if (probe_covered != NULLVP) {
++					if (vn_getpath(probe_covered, probe_path, &probe_plen) == 0 &&
++					    probe_plen > 0) {
++						probe_len = (uint32_t)probe_plen;
++						probe_flags |= 2u;
++					}
++					vnode_put(probe_covered);
++				}
++			}
++			if (probe_len == 0u) {
++				probe_plen = 0;
++				if (vn_getpath(probe_vp, probe_path, &probe_plen) == 0 && probe_plen > 0) {
++					probe_len = (uint32_t)probe_plen;
++					probe_flags |= 1u;
++				} else {
++					probe_flags |= 8u;
++					probe_path[0] = 0;
++				}
++			}
++			vnode_put(probe_vp);
++			probe_vp = NULLVP;
++		} else {
++			probe_flags |= 8u;
++		}
++		if (probe_len > 32u) {
++			probe_len = 32u;
++		}
++		for (probe_i = 0; probe_i < 8u; probe_i++) {
++			probe_word = 0;
++			for (probe_j = 0; probe_j < 4u; probe_j++) {
++				probe_k = probe_i * 4u + probe_j;
++				probe_byte = (probe_k < probe_len) ?
++				    (uint32_t)(uint8_t)probe_path[probe_k] : 0u;
++				probe_word |= probe_byte << (8u * probe_j);
++			}
++			native_boot_probe46[probe_i] = ((uint64_t)probe_magic << 32) | probe_word;
++		}
++		native_boot_probe46[19] = ((uint64_t)probe_magic << 32) |
++		    ((uint64_t)(probe_flags & 0xFu) << 16) | (uint64_t)(probe_len & 0xFFFFu);
++		/* /System/Cryptexes exists (round 45 [18] = 0); which device answers for it? */
++		probe_vp = NULLVP;
++		if (vnode_lookup("/System/Cryptexes", 0, &probe_vp, probe_ctx) == 0 &&
++		    probe_vp != NULLVP) {
++			probe_mount = vnode_mount(probe_vp);
++			probe_devvp = (probe_mount != NULL) ? vfs_devvp(probe_mount) : NULLVP;
++			if (probe_devvp != NULLVP) {
++				native_boot_probe46[22] = ((uint64_t)probe_magic << 32) |
++				    (uint64_t)((uint32_t)vnode_specrdev(probe_devvp));
++			}
++			vnode_put(probe_vp);
++			probe_vp = NULLVP;
++		}
++		probe_mount = vnode_mount(rootvnode);
++		probe_devvp = (probe_mount != NULL) ? vfs_devvp(probe_mount) : NULLVP;
++		native_boot_probe46[23] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)((uint32_t)((probe_devvp != NULLVP) ?
++		    vnode_specrdev(probe_devvp) : (dev_t)NODEV));
++		native_boot_probe46[21] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)((uint32_t)native_owner_cache_mounted_device);
++		native_boot_probe46[20] = ((uint64_t)probe_magic << 32) | 1u;
++	}
++#endif
++
+ 	error = ENOENT;
+ 	for (i = 0; i < sizeof(init_programs) / sizeof(init_programs[0]); i++) {
+ 		printf("load_init_program: attempting to load %s\n", init_programs[i]);
