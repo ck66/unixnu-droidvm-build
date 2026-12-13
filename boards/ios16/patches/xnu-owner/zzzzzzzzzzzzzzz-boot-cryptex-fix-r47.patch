@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7614,6 +7614,312 @@
+@@ -7614,6 +7614,316 @@
  	"/sbin/launchd",
  };
  
@@ -265,7 +265,6 @@
 +		};
 +		uint32_t magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint32_t i;
-+		uint32_t word;
 +		uint32_t target_len = 0;
 +
 +		while (target_len < (uint32_t)sizeof(native_cryptex_view_target) &&
@@ -293,13 +292,18 @@
 +		    ((uint64_t)((uint32_t)native_cryptex_fix_mount_status & 0xFFu) << 24);
 +		for (i = 0; i < 3u; i++) {
 +			size_t at = (size_t)i * 8u;
-+			word = 0;
++			uint64_t word = 0;
++
++			/* 64-bit accumulator on purpose: packing eight bytes into a uint32_t
++			 * shifts by 32..56, which is undefined behaviour in C and lets the
++			 * optimiser discard the stores (round 47 v3 built exactly that way and
++			 * slots [38..40] were missing from the kernel). */
 +			for (size_t k = 0; k < 8u; k++) {
-+				char c = ((at + k) < sizeof(native_cryptex_view_target)) ?
-+				    native_cryptex_view_target[at + k] : 0;
-+				word |= (uint32_t)(uint8_t)c << (8u * (uint32_t)k);
++				uint64_t byte = ((at + k) < sizeof(native_cryptex_view_target)) ?
++				    (uint64_t)(uint8_t)native_cryptex_view_target[at + k] : 0;
++				word |= byte << (8u * (uint32_t)k);
 +			}
-+			native_boot_probe46[38 + i] = ((uint64_t)magic << 32) | (uint64_t)word;
++			native_boot_probe46[38 + i] = ((uint64_t)magic << 32) | word;
 +		}
 +		native_boot_probe46[41] = ((uint64_t)magic << 32) |
 +		    (uint64_t)((uint32_t)native_owner_cache_bind_mountpoint & 0xFFu) |
@@ -313,7 +317,7 @@
  /*
   * load_init_program
   *
-@@ -7756,6 +8062,11 @@
+@@ -7756,6 +8066,11 @@
  #if CONFIG_MEMORYSTATUS
  	(void) memorystatus_init_at_boot_snapshot();
  #endif /* CONFIG_MEMORYSTATUS */
