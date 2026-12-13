@@ -1,6 +1,6 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -374,6 +374,65 @@
+@@ -374,6 +374,69 @@
  __asm__(".zerofill __DATA, __bss, _native_boot_probe44, 128, 3");
  #endif
  /*
@@ -43,13 +43,17 @@
 + *                                            if both are ENOENT the whole cryptex tree is
 + *                                            absent from this namespace)
 + *           0 = resolved, 2 = ENOENT, 13 = EACCES, 20 = ENOTDIR, 62 = ELOOP.
-+ *   [19]    mnt_dev of the vnode found for [12] (/System/Cryptexes/OS), 0 when it did not
-+ *           resolve -- tells the root tree apart from a cryptex tree by device, not by path.
-+ *   [20]    mnt_dev of the vnode found for [14] (/private/preboot)
-+ *   [21]    mnt_dev of the vnode found for [15], i.e. of the SpringBoard binary itself: the
-+ *           one value that says which tree the GUI binaries live on
++ *   [19]    device number of the mount holding the vnode found for [12]
++ *           (/System/Cryptexes/OS), NODEV when it did not resolve -- tells the root tree
++ *           apart from a cryptex tree by device, not by path.  8796's struct mount has no
++ *           mnt_dev field, so the number is vnode_specrdev(vfs_devvp(vnode_mount(vp))), the
++ *           same expression this file already uses for the root volume.
++ *   [20]    device number of the mount holding [14] (/private/preboot)
++ *   [21]    device number of the mount holding [15], i.e. of the SpringBoard binary itself:
++ *           the one value that says which tree the GUI binaries live on
 + *   [22]    bitmap of the lookups that returned 0 (bit i = slot 12 + i) | count << 16
-+ *   [23]    mnt_dev of rootvnode at that moment, so [19..21] can be read against the root
++ *   [23]    device number of rootvnode's mount at that moment, so [19..21] can be read
++ *           against the root
 + *   [24]    marker, payload 1: the round-45 path block did run (0 or stale = it did not)
 + *   [25..31] reserved, must stay 0
 + *
@@ -176,7 +180,7 @@
  	}
  
  	return err;
-@@ -7419,6 +7506,76 @@
+@@ -7419,6 +7506,89 @@
  	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
  	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
  #endif
@@ -214,6 +218,8 @@
 +		uint32_t probe_found = 0;
 +		uint32_t probe_i;
 +		vnode_t probe_vp;
++		vnode_t probe_devvp;
++		mount_t probe_mount;
 +		dev_t probe_dev;
 +		int probe_err;
 +
@@ -224,7 +230,15 @@
 +			native_boot_probe45[12 + probe_i] = ((uint64_t)probe_magic << 32) |
 +			    (uint64_t)((uint32_t)probe_err & 0xFFFFu);
 +			if (probe_vp != NULLVP) {
-+				probe_dev = vnode_mount(probe_vp)->mnt_dev;
++				/* 8796's struct mount has no mnt_dev: the device number of a mount
++				 * comes from its device vnode (this file already does exactly that
++				 * for the root volume).  NODEV means "no device vnode", not "no
++				 * mount", and never turns into an error. */
++				probe_mount = vnode_mount(probe_vp);
++				probe_devvp = (probe_mount != NULL) ? vfs_devvp(probe_mount) : NULLVP;
++				if (probe_devvp != NULLVP) {
++					probe_dev = vnode_specrdev(probe_devvp);
++				}
 +				if (probe_i == 0u) {
 +					native_boot_probe45[19] = ((uint64_t)probe_magic << 32) |
 +					    (uint64_t)((uint32_t)probe_dev);
@@ -245,8 +259,11 @@
 +		}
 +		native_boot_probe45[22] = ((uint64_t)probe_magic << 32) |
 +		    ((uint64_t)(probe_found & 0xFFFFu) << 16) | (uint64_t)(probe_bitmap & 0xFFFFu);
++		probe_mount = vnode_mount(rootvnode);
++		probe_devvp = (probe_mount != NULL) ? vfs_devvp(probe_mount) : NULLVP;
 +		native_boot_probe45[23] = ((uint64_t)probe_magic << 32) |
-+		    (uint64_t)((uint32_t)vnode_mount(rootvnode)->mnt_dev);
++		    (uint64_t)((uint32_t)((probe_devvp != NULLVP) ?
++		    vnode_specrdev(probe_devvp) : (dev_t)NODEV));
 +		native_boot_probe45[24] = ((uint64_t)probe_magic << 32) | 1u;
 +	}
 +#endif
