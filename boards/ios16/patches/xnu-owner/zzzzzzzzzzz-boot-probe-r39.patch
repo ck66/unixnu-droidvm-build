@@ -1,6 +1,6 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -292,6 +292,43 @@
+@@ -292,6 +292,47 @@
  __asm__(".globl _native_boot_marker");
  __asm__(".zerofill __DATA, __bss, _native_boot_marker, 128, 3");
  /*

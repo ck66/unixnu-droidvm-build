@@ -1,1 +1,1 @@
-r43-client-id (v2): read the client's name via the exported proc_name(pid,buf,size) accessor (struct proc fields are opaque to a kext); slots 19/20/29/30 name, 21 pid, 22..25/31 shape, 26..28 read counts
+r43-client-id (v3): the probe patch hunk header is +292,47 (it said 43), so the tolerant patch loop dropped it and _native_boot_probe went undefined; slots unchanged
