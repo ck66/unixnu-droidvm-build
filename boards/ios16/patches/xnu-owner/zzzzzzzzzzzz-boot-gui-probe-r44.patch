@@ -1,8 +1,8 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -333,6 +333,41 @@
- __asm__(".globl _native_boot_probe");
+@@ -336,6 +336,41 @@
  __asm__(".zerofill __DATA, __bss, _native_boot_probe, 256, 3");
+ #endif
  /*
 + * Round 44: a THIRD array, appended after rounds 38 and 39 in the same __DATA,__bss, so
 + * neither earlier array moves and slots 0..31 keep their round-39 meaning exactly.  This

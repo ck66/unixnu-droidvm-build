@@ -1,6 +1,6 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -292,6 +292,47 @@
+@@ -292,6 +292,50 @@
  __asm__(".globl _native_boot_marker");
  __asm__(".zerofill __DATA, __bss, _native_boot_marker, 128, 3");
  /*
@@ -42,8 +42,11 @@
 + *
 + * Writers only store: no branch, no return value and no wait is added anywhere.
 + */
++#ifndef NATIVE_BOOT_PROBE_DECLARED
++#define NATIVE_BOOT_PROBE_DECLARED 1
 +__asm__(".globl _native_boot_probe");
 +__asm__(".zerofill __DATA, __bss, _native_boot_probe, 256, 3");
++#endif
 +/*
   * D-24: on the DroidVM board the prelinked kext text is the only resident copy
   * of the classes the boot-time virtio drivers derive from -- there is no kext
@@ -88,10 +91,11 @@
  		task_vtimer_set(child_task, TASK_VTIMER_RLIM);
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -4908,6 +4908,22 @@
+@@ -4907,6 +4907,22 @@
+ 	muap.envp = uap->envp;
  	muap.mac_p = USER_ADDR_NULL;
  	err = __mac_execve(p, &muap, retval);
- 
++
 +	/* DroidVM round 39: every execve() -- the syscall and the kernel's own launchd exec both
 +	 * come through this two-line wrapper -- is counted once, successes in the low 16 bits of
 +	 * slot 9 and failures in the high 16, with the returned errno in slot 10.  The counts are
@@ -107,7 +111,6 @@
 +		    ((uint64_t)(probe_no & 0xFFFFu) << 16) | (uint64_t)(probe_yes & 0xFFFFu);
 +		native_boot_probe[10] = ((uint64_t)probe_magic << 32) | (uint32_t)(err & 0xFFFF);
 +	}
-+
+ 
  	return err;
  }
- 

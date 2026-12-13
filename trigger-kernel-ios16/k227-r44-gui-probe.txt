@@ -1,1 +1,1 @@
-r44-gui-probe v4: the fork block also read native_boot_probe[0] for the magic without declaring it (kern_fork.c:521); a strict no-file-scope-definition compile of every new block now passes
+r44-gui-probe v5: guard the round-39 array declaration too -- the last-resort -C1 pass re-applies that patch and duplicated its .zerofill (startup.o: invalid symbol redefinition)
