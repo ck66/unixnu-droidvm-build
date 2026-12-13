@@ -1,1 +1,1 @@
-r44-gui-probe: fork-time and exec-time process-name bitmaps, last child name, and the failing execve path+errno (slots 32..44, array 384 B)
+r44-gui-probe v2: pure-addition hunks only (third array native_boot_probe44, 16 slots); v1 deleted lines and the last-resort -C0 pass re-applied it into a nested function
