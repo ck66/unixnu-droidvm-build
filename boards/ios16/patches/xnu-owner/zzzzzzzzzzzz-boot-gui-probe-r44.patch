@@ -1,0 +1,243 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -328,10 +328,27 @@
+  *        DisplayAttributes first key (two 4-byte ASCII chunks), [26][27][28] per-key
+  *        consumer read counts (round 43)
+  *
+- * Writers only store: no branch, no return value and no wait is added anywhere.
++ *   Round 44 (GUI-process questions: was it ever created, and which execve failed?):
++ *   [32] fork-time name bitmap | hits << 16, bit0 launchd, bit1 backboardd, bit2 SpringBoard,
++ *        bit3 runningboardd, bit4 thermalmonitord, bit5 configd, bit6 logd, bit7 watchdogd,
++ *        bit8 WindowServer, bit9 assertiond, bit10 lockdown, bit11 symptomsd -- the child's
++ *        p_comm is inherited from the parent at fork, so this is the *forking* name;
++ *   [33][34] the most recently forked child's p_comm, two 4-byte ASCII chunks (same packing
++ *        as [19]/[20]), [35] its pid;
++ *   [36][37] the path the most recently failed execve() was given, two 4-byte ASCII chunks;
++ *   [38] that execve()'s errno in the low 16 bits, bit 16 set when the user path could not be
++ *        read and [36]/[37] hold p_comm instead; [39] execve() failures, [40] successes;
++ *   [41] exec-time name bitmap | hits << 16, same bit order as [32], written by
++ *        set_proc_name() so a binary that only ever appears after exec is still counted;
++ *   [42][43] the last p_comm set_proc_name() wrote, [44] that process's pid;
++ *   [45..47] reserved, still 0.
++ *
++ * Rounds 39-43 only store: no branch, no return value and no wait is added anywhere.
++ * Round 44's name tables and exec-failure capture do branch, but only inside the new
++ * self-contained blocks in kern_fork.c / kern_exec.c; no existing test or return changes.
+  */
+ __asm__(".globl _native_boot_probe");
+-__asm__(".zerofill __DATA, __bss, _native_boot_probe, 256, 3");
++__asm__(".zerofill __DATA, __bss, _native_boot_probe, 384, 3");
+ /*
+  * D-24: on the DroidVM board the prelinked kext text is the only resident copy
+  * of the classes the boot-time virtio drivers derive from -- there is no kext
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -481,7 +481,7 @@
+ 	{
+ 		extern volatile uint64_t unixnu_boot_beacon[8];
+ 		extern volatile uint64_t native_boot_marker[16];
+-		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe[48];
+ 		unixnu_boot_beacon[0] = 0x554E583100000001ULL;
+ 		native_boot_marker[0] = 0x554E583100000001ULL;
+ 		/* DroidVM round 39: the nonce every other probe slot is keyed with.  ml_get_timebase()
+--- a/bsd/kern/kern_fork.c
++++ b/bsd/kern/kern_fork.c
+@@ -490,17 +490,56 @@
+ 	/* Set child task process to child proc */
+ 	set_bsdtask_info(child_task, child_proc);
+ 
+-	/* DroidVM round 39: "how many user processes exist, and which one was last".  8796 has no
+-	 * task_create(); the call at line 470 above is task_create_internal(), whose only other
+-	 * callers are task_init() (the kernel task) and the corpse dump, so counting here counts
+-	 * exactly the processes a userland would fork.  p_pid is already in child_proc here, which
+-	 * task_create_internal() itself cannot see.  Stores only. */
++	/* DroidVM round 39/44: "how many user processes exist, which one was last, and does any
++	 * child carry a name from the GUI set".  8796 has no task_create(); the call at line 470
++	 * above is task_create_internal(), whose only other callers are task_init() (the kernel
++	 * task) and the corpse dump, so counting here counts exactly the processes a userland
++	 * would fork.  p_pid is already in child_proc here, which task_create_internal() itself
++	 * cannot see.
++	 *
++	 * Round 44 adds [32..35].  p_comm is inherited from the parent until the child execs, so
++	 * a match here answers "which named process is forking", not "which binary the child
++	 * became"; the exec side of the same question is [41..44] in set_proc_name().  Layout
++	 * and bit order are documented next to the array in osfmk/kern/startup.c. */
+ 	{
+-		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe[48];
++		static const char *const probe_names[12] = {
++			"launchd", "backboardd", "SpringBoard", "runningboardd",
++			"thermalmonitord", "configd", "logd", "watchdogd",
++			"WindowServer", "assertiond", "lockdown", "symptomsd",
++		};
++		const char *probe_comm = child_proc->p_comm;
+ 		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
+ 		uint32_t probe_forks = (uint32_t)native_boot_probe[7] + 1u;
++		uint64_t probe_map = native_boot_probe[32];
++		uint32_t probe_bits = (uint32_t)probe_map & 0xFFFFu;
++		uint32_t probe_hits = (uint32_t)(probe_map >> 16) & 0xFFFFu;
++		uint32_t probe_i;
++		uint32_t probe_c0, probe_c1;
++
+ 		native_boot_probe[7] = ((uint64_t)probe_magic << 32) | probe_forks;
+ 		native_boot_probe[8] = ((uint64_t)probe_magic << 32) | (uint32_t)proc_pid(child_proc);
++
++		for (probe_i = 0; probe_i < 12u; probe_i++) {
++			if (strcmp(probe_comm, probe_names[probe_i]) == 0) {
++				probe_bits |= (uint32_t)1u << probe_i;
++				probe_hits++;
++			}
++		}
++		native_boot_probe[32] = ((uint64_t)probe_magic << 32) |
++		    ((uint64_t)(probe_hits & 0xFFFFu) << 16) | ((uint64_t)probe_bits & 0xFFFFu);
++
++		probe_c0 = (uint32_t)(uint8_t)probe_comm[0] |
++		    ((uint32_t)(uint8_t)probe_comm[1] << 8) |
++		    ((uint32_t)(uint8_t)probe_comm[2] << 16) |
++		    ((uint32_t)(uint8_t)probe_comm[3] << 24);
++		probe_c1 = (uint32_t)(uint8_t)probe_comm[4] |
++		    ((uint32_t)(uint8_t)probe_comm[5] << 8) |
++		    ((uint32_t)(uint8_t)probe_comm[6] << 16) |
++		    ((uint32_t)(uint8_t)probe_comm[7] << 24);
++		native_boot_probe[33] = ((uint64_t)probe_magic << 32) | probe_c0;
++		native_boot_probe[34] = ((uint64_t)probe_magic << 32) | probe_c1;
++		native_boot_probe[35] = ((uint64_t)probe_magic << 32) | (uint32_t)proc_pid(child_proc);
+ 	}
+ 
+ 	/* Propagate CPU limit timer from parent */
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -921,6 +921,48 @@
+ 	bcopy((caddr_t)imgp->ip_ndp->ni_cnd.cn_nameptr, (caddr_t)p->p_comm,
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 	p->p_comm[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
++
++	/* DroidVM round 44: the exec side of the name bitmap -- which binary this process
++	 * became.  p_comm is written only here (image activation), so a bit set means the
++	 * exec got far enough to name itself even if activation fails further down.  Same
++	 * table and bit order as kern_fork.c; [42]/[43] are the first 8 bytes of the name,
++	 * [44] the pid.  Layout is documented next to the array in osfmk/kern/startup.c. */
++	{
++		extern volatile uint64_t native_boot_probe[48];
++		static const char *const probe_names[12] = {
++			"launchd", "backboardd", "SpringBoard", "runningboardd",
++			"thermalmonitord", "configd", "logd", "watchdogd",
++			"WindowServer", "assertiond", "lockdown", "symptomsd",
++		};
++		uint32_t probe_magic_exec = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint64_t probe_map = native_boot_probe[41];
++		uint32_t probe_bits = (uint32_t)probe_map & 0xFFFFu;
++		uint32_t probe_hits = (uint32_t)(probe_map >> 16) & 0xFFFFu;
++		uint32_t probe_pid = (uint32_t)proc_pid(p);
++		uint32_t probe_i;
++		uint32_t probe_c0, probe_c1;
++
++		for (probe_i = 0; probe_i < 12u; probe_i++) {
++			if (strcmp(p->p_comm, probe_names[probe_i]) == 0) {
++				probe_bits |= (uint32_t)1u << probe_i;
++				probe_hits++;
++			}
++		}
++		native_boot_probe[41] = ((uint64_t)probe_magic_exec << 32) |
++		    ((uint64_t)(probe_hits & 0xFFFFu) << 16) | ((uint64_t)probe_bits & 0xFFFFu);
++
++		probe_c0 = (uint32_t)(uint8_t)p->p_comm[0] |
++		    ((uint32_t)(uint8_t)p->p_comm[1] << 8) |
++		    ((uint32_t)(uint8_t)p->p_comm[2] << 16) |
++		    ((uint32_t)(uint8_t)p->p_comm[3] << 24);
++		probe_c1 = (uint32_t)(uint8_t)p->p_comm[4] |
++		    ((uint32_t)(uint8_t)p->p_comm[5] << 8) |
++		    ((uint32_t)(uint8_t)p->p_comm[6] << 16) |
++		    ((uint32_t)(uint8_t)p->p_comm[7] << 24);
++		native_boot_probe[42] = ((uint64_t)probe_magic_exec << 32) | probe_c0;
++		native_boot_probe[43] = ((uint64_t)probe_magic_exec << 32) | probe_c1;
++		native_boot_probe[44] = ((uint64_t)probe_magic_exec << 32) | probe_pid;
++	}
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
+@@ -4893,6 +4935,54 @@
+  *
+  * TODO:	Dynamic linker header address on stack is copied via suword()
+  */
++/*
++ * DroidVM round 44: the failing side of execve().  Slots [36]/[37] carry the first 8 bytes
++ * of the path handed to execve(), [38] the errno in the low 16 bits plus bit 16 when the
++ * user address could not be read (then [36]/[37] hold p_comm instead), [39] the running
++ * failure count.  Called only when the exec failed, so success pays a single compare and
++ * nothing else.  Slot layout is documented next to the array in osfmk/kern/startup.c.
++ */
++static void
++native_probe_exec_failure(proc_t p, user_addr_t fname, int err)
++{
++	extern volatile uint64_t native_boot_probe[48];
++	uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++	char probe_path[64];
++	vm_size_t probe_len = 0;
++	uint32_t probe_src = 0;
++	uint32_t probe_fails;
++	uint32_t probe_i;
++	uint32_t probe_c0 = 0;
++	uint32_t probe_c1 = 0;
++	uint32_t probe_byte;
++
++	if (copyinstr(fname, probe_path, sizeof(probe_path), &probe_len) != 0 &&
++	    probe_len == 0) {
++		for (probe_i = 0; probe_i < 8u; probe_i++) {
++			probe_path[probe_i] = p->p_comm[probe_i];
++		}
++		probe_len = 8;
++		probe_src = 1u;
++	}
++	if (probe_len > 8u) {
++		probe_len = 8u;
++	}
++	for (probe_i = 0; probe_i < 8u; probe_i++) {
++		probe_byte = (probe_i < probe_len) ? (uint32_t)(uint8_t)probe_path[probe_i] : 0u;
++		if (probe_i < 4u) {
++			probe_c0 |= probe_byte << (8u * probe_i);
++		} else {
++			probe_c1 |= probe_byte << (8u * (probe_i - 4u));
++		}
++	}
++	native_boot_probe[36] = ((uint64_t)probe_magic << 32) | probe_c0;
++	native_boot_probe[37] = ((uint64_t)probe_magic << 32) | probe_c1;
++	native_boot_probe[38] = ((uint64_t)probe_magic << 32) |
++	    ((uint64_t)(probe_src & 0xFFu) << 16) | (uint64_t)((uint32_t)err & 0xFFFFu);
++	probe_fails = (uint32_t)(native_boot_probe[39] & 0xFFFFu) + 1u;
++	native_boot_probe[39] = ((uint64_t)probe_magic << 32) | (probe_fails & 0xFFFFu);
++}
++
+ /* ARGSUSED */
+ int
+ execve(proc_t p, struct execve_args *uap, int32_t *retval)
+@@ -4913,15 +5003,27 @@
+ 	 * slot 9 and failures in the high 16, with the returned errno in slot 10.  The counts are
+ 	 * selected arithmetically (cset, no branch) and the return value is untouched. */
+ 	{
+-		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe[48];
+ 		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
+ 		uint32_t probe_ok = (uint32_t)(err == 0);
+ 		uint64_t probe_slot = native_boot_probe[9];
+ 		uint32_t probe_yes = (uint32_t)(probe_slot & 0xFFFFu) + probe_ok;
+ 		uint32_t probe_no = (uint32_t)((probe_slot >> 16) & 0xFFFFu) + (probe_ok ^ 1u);
++		uint32_t probe_succ = (uint32_t)(native_boot_probe[40] & 0xFFFFu) + probe_ok;
++
+ 		native_boot_probe[9] = ((uint64_t)probe_magic << 32) |
+ 		    ((uint64_t)(probe_no & 0xFFFFu) << 16) | (uint64_t)(probe_yes & 0xFFFFu);
+ 		native_boot_probe[10] = ((uint64_t)probe_magic << 32) | (uint32_t)(err & 0xFFFF);
++		/* Round 44: the success counter is separate from [9] so that a reader does not
++		 * have to know whether the two 16-bit halves wrapped; [39] counts failures in
++		 * the helper below. */
++		native_boot_probe[40] = ((uint64_t)probe_magic << 32) | (probe_succ & 0xFFFFu);
++	}
++
++	/* DroidVM round 44: failures only -- which path, which errno.  On success this is one
++	 * predictable compare and no memory traffic. */
++	if (err != 0) {
++		native_probe_exec_failure(p, uap->fname, err);
+ 	}
+ 
+ 	return err;
