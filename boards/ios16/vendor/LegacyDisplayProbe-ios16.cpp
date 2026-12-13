@@ -202,6 +202,44 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
         NATIVE_PROBE_STAMP(14,(uint32_t)(native_boot_probe[14]|(1ull<<(info&31u))));
     }
 }
+// Round 48: the fifth array.  native_boot_probe[11..14] only keeps the *last* selector and a 32-bit
+// seen-map, so it cannot say how many times each selector ran or what each one returned.  This array
+// answers the whole protocol on its own, at one store site, without touching any decision.  Layout
+// (little-endian 64-bit slots, __DATA,__bss of this kext, beside native_legacy_ev_count):
+//
+//   [0]      header  = 0x53454C31 << 32 | (uint32_t)native_boot_probe[0]  (magic + this boot's nonce)
+//   [1]      total externalMethod calls, low 32 bits (raw counter; header proves it is this boot's)
+//   [2..5]   256-bit "selector seen" bitmap: bit(sel) of slot 2+sel/64
+//   [6..37]  per-selector call count, uint8 saturating: byte(sel) of slot 6+sel/8,  sel 0..255
+//   [38..64] exact IOReturn of selector 64..90: slot 38+(sel-64) = magic<<32 | (rc & 0xFFFFFFFF)
+//   [65..72] last 8 calls as a ring: sel<<32 | (rc & 0xFFFF), at 65+(total&7)
+//
+// magic here is 0x554E5831 ^ nonce, the same stamp the probe arrays use, so a slot left by an earlier
+// boot fails the reader's test.  The header is (re)blessed whenever the nonce differs, which also
+// clears nothing else: the reader must read [1..72] only after [0] matches.
+volatile uint64_t native_boot_sel[80];
+extern "C" void native_legacy_sel_record(unsigned selector,uint32_t rc) {
+    const uint64_t magic=((uint64_t)0x554E5831u)^(uint32_t)native_boot_probe[0];
+    if((uint32_t)(native_boot_sel[0]>>32)!=(uint32_t)0x53454C31u ||
+       (uint32_t)native_boot_sel[0]!=(uint32_t)native_boot_probe[0])
+        native_boot_sel[0]=((uint64_t)0x53454C31u<<32)|(uint64_t)(uint32_t)native_boot_probe[0];
+    native_boot_sel[1]=(uint64_t)((uint32_t)native_boot_sel[1]+1u);
+    if(selector<256u) {
+        volatile uint64_t *bm=&native_boot_sel[2u+(selector>>6)];
+        *bm=(*bm)|(UINT64_C(1)<<(selector&63u));
+        volatile uint64_t *ct=&native_boot_sel[6u+(selector>>3)];
+        const unsigned shift=8u*(selector&7u);
+        uint32_t c=(uint32_t)(((*ct)>>shift)&0xffu);
+        if(c<255u)c++;
+        *ct=((*ct)&~((uint64_t)0xffu<<shift))|((uint64_t)c<<shift);
+    }
+    if(selector>=64u && selector<=90u)
+        native_boot_sel[38u+(selector-64u)]=(magic<<32)|(uint64_t)rc;
+    {
+        volatile uint64_t *rl=&native_boot_sel[65u+(native_boot_sel[1]&7u)];
+        *rl=((uint64_t)(selector&0xffffu)<<32)|(uint64_t)(rc&0xffffu);
+    }
+}
 // Round 42, slots 15..18: the property layer.  NativeLegacyDisplay::publishDisplayModes() computes all
 // four words itself and only stores them here, so nothing in this file decides anything:
 //   which=0 -> [15] bitmap, bit0 TimingElements / 1 ColorElements / 2 DisplayAttributes /

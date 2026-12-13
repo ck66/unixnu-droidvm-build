@@ -74,6 +74,10 @@ extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
 // 5/6/7 a kick reached its request and validation, 8 finishTransfer, 9/10/11/12 retirement stages,
 // 13/14 verifySwap, 15/16 the family translator call, 17 the frame tick.
 extern "C" void native_legacy_ev(unsigned,unsigned);
+// Round 48: observation of the client's selector protocol into a fifth array (native_boot_sel).
+// Called once per externalMethod with the selector and the exact IOReturn the body produced. It
+// records only; it changes no decision, return value or wait (body in LegacyDisplayProbe-ios16.cpp).
+extern "C" void native_legacy_sel_record(unsigned,uint32_t);
 // Round 42 (property layer): the four slots this file writes straight through — 15 the setProperty /
 // read-back bitmap, 16 the number of keys published, 17 the last property a *consumer* read from this
 // service, 18 DisplayAttributes' serialised length. One store each, defined in LegacyDisplayProbe.
@@ -291,8 +295,11 @@ public:
     // render server was written against); only 8 stays ours (geometry) and 3/4/5/6 keep their forwarding.
     // Nothing above 58 is ever forwarded: 145/146 do not exist in this image and used to freeze the boot,
     // and the fallthrough now returns an error instead of a success with empty outputs.
-    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
-                            OSObject *target,void *ref) override {
+    // Round 48: externalMethodObserved is the unchanged r41 body (it still decides every selector).
+    // Round 48 only wraps it: the virtual externalMethod records (selector, IOReturn) into
+    // native_boot_sel, then returns the very same IOReturn.  Not one branch of the decision moves.
+    IOReturn externalMethodObserved(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
+                            OSObject *target,void *ref) {
         IOReturn familyStatus=kIOReturnNoDevice;
         IOReturn forwarded=kIOReturnUnsupported;
         // Round 41 probe[11..14]: the client's own selector sequence, stamped once per call before any
@@ -375,6 +382,14 @@ public:
         // No case 79: 20F66's table ends at selector 58, so 79 never arrives.  Selector 8 aside, an
         // unanswered selector is now an error instead of a success with untouched outputs.
         return fallback;
+    }
+    // Round 48: the virtual the family calls.  It runs the unchanged body and then records the
+    // selector and its exact return code once per call into native_boot_sel (LegacyDisplayProbe).
+    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *args,IOExternalMethodDispatch *dispatch,
+                            OSObject *target,void *ref) override {
+        IOReturn rc=externalMethodObserved(selector,args,dispatch,target,ref);
+        native_legacy_sel_record(selector,(uint32_t)rc);
+        return rc;
     }
 };
 OSDefineMetaClassAndStructors(NativeLegacyClient,IOUserClient)
