@@ -93,8 +93,9 @@ char native_legacy_client_class[64];
 // holds this boot's nonce (low 32 bits, high 32 = 0x554E5831); every other slot is stamped with
 // 0x554E5831 ^ nonce in its upper half, which is what makes a slot written by an earlier boot
 // (__bss is not zeroed by the loader) recognisable. Slots 1..6 are written from here, 0/7..10 from
-// the kernel; nothing here changes a decision, a return or a wait.
-extern volatile uint64_t native_boot_probe[24];
+// the kernel; nothing here changes a decision, a return or a wait.  Round 43 grows the array to 32
+// slots (19..31: client identity + the shape of the values we publish, build/round43/R43-CLIENT-ID.md).
+extern volatile uint64_t native_boot_probe[32];
 #define NATIVE_PROBE_MAGIC (0x554E5831u ^ (uint32_t)native_boot_probe[0])
 #define NATIVE_PROBE_STAMP(slot,payload) \
     (native_boot_probe[slot] = ((uint64_t)NATIVE_PROBE_MAGIC << 32) | (uint64_t)((payload) & 0xFFFFFFFFu))
@@ -217,6 +218,55 @@ extern "C" void native_legacy_props(unsigned which,uint64_t value) {
     case 1: NATIVE_PROBE_STAMP(16,(uint32_t)value);break;
     case 2: NATIVE_PROBE_STAMP(17,(uint32_t)value);break;
     case 3: NATIVE_PROBE_STAMP(18,(uint32_t)value);break;
+    default: break;
+    }
+}
+// Round 43, slots 19/20/29/30: the *process name* of the client that opened the display, 16 bytes of
+// p_comm split into four 4-byte ASCII chunks.  Each slot keeps the per-boot tag in its high 32 bits
+// (0x554E5831 ^ nonce, the same rule as every other slot), so only 32 bits remain for the payload --
+// four ASCII bytes, not eight.  Decoding: b = slot & 0xFFFFFFFF; c0 = b&0xFF, c1 = (b>>8)&0xFF,
+// c2 = (b>>16)&0xFF, c3 = (b>>24)&0xFF (little-endian byte order of the four name bytes).  A slot from
+// an earlier boot fails the high-32 magic test, so a stale name cannot be mistaken for this boot's.
+//   chunk 0 -> [19] name bytes 0..3   chunk 1 -> [20] name bytes 4..7
+//   chunk 2 -> [29] name bytes 8..11  chunk 3 -> [30] name bytes 12..15
+extern "C" void native_legacy_client_name(unsigned chunk,uint32_t word) {
+    switch(chunk){
+    case 0: NATIVE_PROBE_STAMP(19,word);break;
+    case 1: NATIVE_PROBE_STAMP(20,word);break;
+    case 2: NATIVE_PROBE_STAMP(29,word);break;
+    case 3: NATIVE_PROBE_STAMP(30,word);break;
+    default: break;
+    }
+}
+// Round 43, slots 21..25,31: the shape of the values we hand the importer.  publishDisplayModes()
+// computes every word itself and only stores it here; nothing in this file decides anything.
+//   which=0 -> [21] client pid (a second, single-purpose copy of slot 2's word)
+//   which=1 -> [22] TimingElements: element count (low 16) | bytes of one element's ElementData (high 16)
+//   which=2 -> [23] ColorElements:  element count (low 16) | bytes of one element's ElementData (high 16)
+//   which=3 -> [24] DisplayAttributes: dictionary entries (low 16) | serialised length in bytes (high 16)
+//   which=4 -> [25] DisplayAttributes first key, name bytes 0..3 (same 4-byte ASCII packing as above)
+//   which=5 -> [31] DisplayAttributes first key, name bytes 4..7
+extern "C" void native_legacy_pub_shape(unsigned which,uint64_t value) {
+    switch(which){
+    case 0: NATIVE_PROBE_STAMP(21,(uint32_t)value);break;
+    case 1: NATIVE_PROBE_STAMP(22,(uint32_t)value);break;
+    case 2: NATIVE_PROBE_STAMP(23,(uint32_t)value);break;
+    case 3: NATIVE_PROBE_STAMP(24,(uint32_t)value);break;
+    case 4: NATIVE_PROBE_STAMP(25,(uint32_t)value);break;
+    case 5: NATIVE_PROBE_STAMP(31,(uint32_t)value);break;
+    default: break;
+    }
+}
+// Round 43, slots 26/27/28: how many times a *consumer* asked this service for each of the three keys
+// the importer reads, in its own read order.  A count that stays 0 while an earlier one climbs is the
+// key the consumer stopped at.  key: 0 ColorElements->[26], 1 TimingElements->[27],
+// 2 DisplayAttributes->[28].  The read-and-add is the same store-only idiom as slots 12/13; it is not
+// atomic, so a torn increment under concurrency can undercount -- it never names a wrong key.
+extern "C" void native_legacy_key_read(unsigned key) {
+    switch(key){
+    case 0: NATIVE_PROBE_STAMP(26,(uint32_t)native_boot_probe[26]+1u);break;
+    case 1: NATIVE_PROBE_STAMP(27,(uint32_t)native_boot_probe[27]+1u);break;
+    case 2: NATIVE_PROBE_STAMP(28,(uint32_t)native_boot_probe[28]+1u);break;
     default: break;
     }
 }
@@ -438,12 +488,29 @@ void native_legacy_registration_observed(IOService *display) {
 }
 void native_legacy_client_enter(task_t task,uint32_t type) {
     native_legacy_client_calls=native_legacy_client_calls+1;native_legacy_client_task=(uintptr_t)task;
-    native_legacy_client_type=type;native_legacy_client_pid=task?proc_pid((proc_t)get_bsdtask_info(task)):0;
+    native_legacy_client_type=type;
+    // Round 43: resolve the client's process.  get_bsdtask_info() returns the proc_t XNU attached to
+    // the task (set_bsdtask_info() in bsd/kern/kern_fork.c); p_comm is char[MAXCOMLEN+1] = 17 bytes at
+    // bsd/sys/proc.h:150 and MAXCOMLEN = 16 (bsd/sys/param.h:95), so bytes 0..15 are always in bounds.
+    // No struct offset is hard-coded: p_comm is a field access on the kernel's own proc_t.
+    proc_t proc=task?(proc_t)get_bsdtask_info(task):nullptr;
+    native_legacy_client_pid=proc?proc_pid(proc):0;
     // Round 39, slots 1 and 2: the framebuffer user client was opened, and by whom. Only a user task
     // can reach newUserClient() (IOConnectTrap), so a non-zero pid here is the "a process is talking
     // to the display" fact, and a zero slot 1 says no process ever did.
     NATIVE_PROBE_STAMP(1,native_legacy_client_calls);
     NATIVE_PROBE_STAMP(2,(uint32_t)native_legacy_client_pid);
+    // Round 43: paste p_comm's first 16 bytes into four 4-byte ASCII chunks (slots 19/20/29/30) and
+    // restate the pid in slot 21.  A null proc leaves the chunks 0, which decodes to an empty name --
+    // itself the answer to "did we ever get a process here".
+    uint32_t nameChunk[4]={0u,0u,0u,0u};
+    if(proc) {
+        const char *comm=proc->p_comm;
+        for(unsigned i=0;i<16;++i)nameChunk[i>>2]|=(uint32_t)(uint8_t)comm[i]<<((i&3u)*8u);
+    }
+    native_legacy_client_name(0,nameChunk[0]);native_legacy_client_name(1,nameChunk[1]);
+    native_legacy_client_name(2,nameChunk[2]);native_legacy_client_name(3,nameChunk[3]);
+    native_legacy_pub_shape(0,(uint32_t)native_legacy_client_pid);
 }
 // Every framebuffer user client seen (object, pid), with what it does: the original client's vtable is copied and two entries (externalMethod, slot 168,
 // and registerNotificationPort(port,type,refCon), slot 175) are pointed at wrappers that count and forward to the original function. The original code

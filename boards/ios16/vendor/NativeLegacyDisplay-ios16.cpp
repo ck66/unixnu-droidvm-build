@@ -20,6 +20,8 @@
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSSerialize.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/c++/OSCollectionIterator.h>
 #include <pexpert/pexpert.h>
 extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
 extern "C" IOService *native_legacy_display_allocate(void);
@@ -76,6 +78,12 @@ extern "C" void native_legacy_ev(unsigned,unsigned);
 // read-back bitmap, 16 the number of keys published, 17 the last property a *consumer* read from this
 // service, 18 DisplayAttributes' serialised length. One store each, defined in LegacyDisplayProbe.
 extern "C" void native_legacy_props(unsigned,uint64_t);
+// Round 43: the client's process name (p_comm, four 4-byte ASCII chunks into slots 19/20/29/30), the
+// shape of the values we publish (slots 21..25,31) and the per-key consumer read counts (26/27/28).
+// Defined in LegacyDisplayProbe; each call is a store (or a read-and-store) and nothing else.
+extern "C" void native_legacy_client_name(unsigned,uint32_t);
+extern "C" void native_legacy_pub_shape(unsigned,uint64_t);
+extern "C" void native_legacy_key_read(unsigned);
 extern "C" void native_legacy_surface_dumped(void *);
 extern "C" {extern volatile uint64_t native_legacy_ev_display,native_legacy_ev_request,native_legacy_ev_head,native_legacy_ev_next,native_legacy_ev_tail;
 extern volatile uint64_t native_legacy_ev_surface,native_legacy_ev_memory,native_legacy_ev_memory_len;
@@ -706,6 +714,30 @@ public:
             native_legacy_props(0,bits);
             native_legacy_props(1,published);
             native_legacy_props(3,attrsLength);
+            // Round 43: publish the *shape* of what went in, so a wrong element size or a wrong key can
+            // be told from a wrong count without a second boot.  Counts are the arrays'/dictionary's own
+            // getCount(); "element bytes" is the ElementData we attached to the one element (80 for the
+            // timing element, 32 for the colour element).  High 16 = bytes, low 16 = count.
+            {
+                unsigned timingBytes=timingData?(unsigned)timingData->getLength():0u;
+                unsigned colorBytes=colorData?(unsigned)colorData->getLength():0u;
+                native_legacy_pub_shape(1,((uint64_t)(timingBytes&0xFFFFu)<<16)|(uint64_t)(timings->getCount()&0xFFFFu));
+                native_legacy_pub_shape(2,((uint64_t)(colorBytes&0xFFFFu)<<16)|(uint64_t)(colors->getCount()&0xFFFFu));
+                native_legacy_pub_shape(3,((uint64_t)(attrsLength&0xFFFFu)<<16)|(uint64_t)(attrs->getCount()&0xFFFFu));
+                // The first key of the DisplayAttributes dictionary, 8 bytes, as two 4-byte chunks.
+                // OSDictionary iteration is hash-ordered, so this is any one real key, not necessarily
+                // "Rotation"; all four keys are >= 8 chars, so reading 8 bytes never leaves the string.
+                uint32_t k0=0,k1=0;
+                OSCollectionIterator *it=OSCollectionIterator::withCollection(attrs);
+                if(it){
+                    OSString *first=OSDynamicCast(OSString,it->getNextObject());
+                    const char *s=first?first->getCStringNoCopy():nullptr;
+                    if(s)for(unsigned i=0;i<8;++i){uint32_t c=(uint32_t)(uint8_t)s[i];if(i<4)k0|=c<<((i&3u)*8u);else k1|=c<<((i&3u)*8u);}
+                    OSSafeReleaseNULL(it);
+                }
+                native_legacy_pub_shape(4,k0);
+                native_legacy_pub_shape(5,k1);
+            }
             IOLog("ios16: drv: published display mode %ux%u@%u caMode ids 1/1 %u keys bits 0x%02x attrs %u B\n",
                   (unsigned)gDisplayWidth,(unsigned)gDisplayHeight,hz,published,(unsigned)bits,attrsLength);
             OSSafeReleaseNULL(colorData);OSSafeReleaseNULL(timingData);
@@ -721,9 +753,9 @@ out:
         if(!publishingProps) {
             unsigned id=5;
             if(key){
-                if(!strcmp(key,"ColorElements"))id=1;
-                else if(!strcmp(key,"TimingElements"))id=2;
-                else if(!strcmp(key,"DisplayAttributes"))id=3;
+                if(!strcmp(key,"ColorElements")){id=1;native_legacy_key_read(0);}
+                else if(!strcmp(key,"TimingElements")){id=2;native_legacy_key_read(1);}
+                else if(!strcmp(key,"DisplayAttributes")){id=3;native_legacy_key_read(2);}
                 else if(!strcmp(key,"IOMFBNumLayers"))id=4;
             }
             native_legacy_props(2,id);

@@ -1,0 +1,1 @@
+r43-client-id: name+pid of the display client (probe[19,20,29,30,21]) and the shape of what we publish (probe[22..25,31]) + per-key consumer read counts (probe[26..28])
