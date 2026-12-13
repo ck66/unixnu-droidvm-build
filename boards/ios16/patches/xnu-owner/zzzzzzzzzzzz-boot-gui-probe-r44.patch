@@ -44,7 +44,7 @@
   * directory on disk to reload them from after OSKextRemoveKextBootstrap()
 --- a/bsd/kern/kern_fork.c
 +++ b/bsd/kern/kern_fork.c
-@@ -503,6 +503,51 @@
+@@ -503,6 +503,52 @@
  		native_boot_probe[8] = ((uint64_t)probe_magic << 32) | (uint32_t)proc_pid(child_proc);
  	}
  
@@ -56,6 +56,7 @@
 +	 * exec-side counterpart is written by set_proc_name() in kern_exec.c.  Layout and bit
 +	 * order are in the comment above the array. */
 +	{
++		extern volatile uint64_t native_boot_probe[32];
 +		extern volatile uint64_t native_boot_probe44[16];
 +		static const char *const probe_names[12] = {
 +			"launchd", "backboardd", "SpringBoard", "runningboardd",

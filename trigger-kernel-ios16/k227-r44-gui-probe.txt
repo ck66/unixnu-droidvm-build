@@ -1,1 +1,1 @@
-r44-gui-probe v3: the success-counter block was missing its extern native_boot_probe[32] (compile error at kern_exec.c:4973); every probe_magic site now declares both arrays
+r44-gui-probe v4: the fork block also read native_boot_probe[0] for the magic without declaring it (kern_fork.c:521); a strict no-file-scope-definition compile of every new block now passes
