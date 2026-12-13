@@ -1,6 +1,6 @@
 --- a/osfmk/kern/startup.c
 +++ b/osfmk/kern/startup.c
-@@ -336,6 +336,41 @@
+@@ -336,6 +336,44 @@
  __asm__(".zerofill __DATA, __bss, _native_boot_probe, 256, 3");
  #endif
  /*
@@ -16,8 +16,11 @@
 + *   [0]  fork-time name bitmap | hits << 16.  bit0 launchd, bit1 backboardd,
 + *        bit2 SpringBoard, bit3 runningboardd, bit4 thermalmonitord, bit5 configd,
 + *        bit6 logd, bit7 watchdogd, bit8 WindowServer, bit9 assertiond, bit10 lockdown,
-+ *        bit11 symptomsd.  The child's p_comm at fork is inherited from the parent, so a
-+ *        bit here says "a process by that name forked", not "a process of that name exists".
++ *        bit11 symptomsd, bit12 xpcproxy, bit13 launchctl, bit14 distnoted, bit15
++ *        opendirectoryd (round 45 grew both tables from 12 to 16 entries, so the two extra
++ *        process families launchd brings up first are visible without a fourth array).
++ *        The child's p_comm at fork is inherited from the parent, so a bit here says
++ *        "a process by that name forked", not "a process of that name exists".
 + *   [1]  [2] the most recently forked child's p_comm, two 4-byte ASCII chunks
 + *   [3]  that child's pid
 + *   [4]  [5] the path handed to the most recently failed execve(), two 4-byte ASCII chunks
@@ -44,7 +47,7 @@
   * directory on disk to reload them from after OSKextRemoveKextBootstrap()
 --- a/bsd/kern/kern_fork.c
 +++ b/bsd/kern/kern_fork.c
-@@ -503,6 +503,52 @@
+@@ -503,6 +503,53 @@
  		native_boot_probe[8] = ((uint64_t)probe_magic << 32) | (uint32_t)proc_pid(child_proc);
  	}
  
@@ -58,10 +61,11 @@
 +	{
 +		extern volatile uint64_t native_boot_probe[32];
 +		extern volatile uint64_t native_boot_probe44[16];
-+		static const char *const probe_names[12] = {
++		static const char *const probe_names[16] = {
 +			"launchd", "backboardd", "SpringBoard", "runningboardd",
 +			"thermalmonitord", "configd", "logd", "watchdogd",
 +			"WindowServer", "assertiond", "lockdown", "symptomsd",
++			"xpcproxy", "launchctl", "distnoted", "opendirectoryd",
 +		};
 +		const char *probe_comm = child_proc->p_comm;
 +		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
@@ -72,7 +76,7 @@
 +		uint32_t probe_c0, probe_c1;
 +		uint32_t probe_pid = (uint32_t)proc_pid(child_proc);
 +
-+		for (probe_i = 0; probe_i < 12u; probe_i++) {
++		for (probe_i = 0; probe_i < 16u; probe_i++) {
 +			if (strcmp(probe_comm, probe_names[probe_i]) == 0) {
 +				probe_bits |= (uint32_t)1u << probe_i;
 +				probe_hits++;
@@ -99,7 +103,7 @@
  		task_vtimer_set(child_task, TASK_VTIMER_RLIM);
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -921,6 +921,48 @@
+@@ -921,6 +921,49 @@
  	bcopy((caddr_t)imgp->ip_ndp->ni_cnd.cn_nameptr, (caddr_t)p->p_comm,
  	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
  	p->p_comm[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
@@ -111,10 +115,11 @@
 +	{
 +		extern volatile uint64_t native_boot_probe[32];
 +		extern volatile uint64_t native_boot_probe44[16];
-+		static const char *const probe_names[12] = {
++		static const char *const probe_names[16] = {
 +			"launchd", "backboardd", "SpringBoard", "runningboardd",
 +			"thermalmonitord", "configd", "logd", "watchdogd",
 +			"WindowServer", "assertiond", "lockdown", "symptomsd",
++			"xpcproxy", "launchctl", "distnoted", "opendirectoryd",
 +		};
 +		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint64_t probe_map = native_boot_probe44[9];
@@ -124,7 +129,7 @@
 +		uint32_t probe_i;
 +		uint32_t probe_c0, probe_c1;
 +
-+		for (probe_i = 0; probe_i < 12u; probe_i++) {
++		for (probe_i = 0; probe_i < 16u; probe_i++) {
 +			if (strcmp(p->p_comm, probe_names[probe_i]) == 0) {
 +				probe_bits |= (uint32_t)1u << probe_i;
 +				probe_hits++;
@@ -148,7 +153,7 @@
  
  #if DEVELOPMENT || DEBUG
  	/*
-@@ -4922,6 +4964,63 @@
+@@ -4922,6 +4965,63 @@
  		native_boot_probe[9] = ((uint64_t)probe_magic << 32) |
  		    ((uint64_t)(probe_no & 0xFFFFu) << 16) | (uint64_t)(probe_yes & 0xFFFFu);
  		native_boot_probe[10] = ((uint64_t)probe_magic << 32) | (uint32_t)(err & 0xFFFF);

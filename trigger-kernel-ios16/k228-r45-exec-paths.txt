@@ -1,0 +1,1 @@
+r45-exec-paths: the failing execve path grows to 32 bytes, a fourth probe array (native_boot_probe45) carries exact execve-entry / set_proc_name / failure counts and the vnode_lookup errno of six cryptex paths plus /System/Cryptexes, taken after both mounts and before launchd, with mnt_dev of the OS, preboot and SpringBoard vnodes

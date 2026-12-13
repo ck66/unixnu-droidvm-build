@@ -1,0 +1,255 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -374,6 +374,65 @@
+ __asm__(".zerofill __DATA, __bss, _native_boot_probe44, 128, 3");
+ #endif
+ /*
++ * Round 45: a FOURTH array, appended after rounds 38/39/44 in the same __DATA,__bss, so the
++ * three earlier arrays keep their offsets.  Rounds 39 and 44 answered "how far did userland
++ * get" and "which GUI binary was ever named"; this one answers "why does launchd's exec of
++ * the GUI binaries fail" -- it is the first probe that asks the mounted namespace directly,
++ * with the kernel's own vnode lookup, instead of comparing strings we already hold.
++ *
++ * Same stamping: high 32 bits = 0x554E5831 ^ nonce (nonce = native_boot_probe[0] low half),
++ * low 32 bits = payload, so a value left over from an earlier boot fails the check (the
++ * loader does not zero __bss).  Slots:
++ *
++ *   [0..7]  the first 32 bytes of the path handed to the most recently FAILED execve(), four
++ *           ASCII characters per slot, little endian:
++ *               byte(i) = (slot[i / 4] >> (8 * (i % 4))) & 0xFF          i = 0 .. 31
++ *           Round 44 stopped at 8 bytes and the last failure read "/usr/app"; 32 bytes show
++ *           both "/usr/libexec/xpcproxy" and the whole SpringBoard.app path.
++ *   [8]     that execve()'s errno, low 16 bits | (user path unreadable ? 1 << 16 : 0).  Same
++ *           degradation as round 44: when bit 16 is set, [0..7] hold p_comm, not a path.
++ *   [9]     execve() FAILURES, one increment per failing call.  Exact: the harness applies
++ *           every board patch twice, so round 39/44 counters read 2x; the #ifndef guard
++ *           below makes the second textual copy preprocess away, which is why this one can
++ *           be read without halving.
++ *   [10]    execve() ENTRIES, one increment per call of execve() -- the userspace syscall and
++ *           the kernel's own launchd exec both enter through it.  Exact, same guard.
++ *   [11]    set_proc_name() calls, exact.  Kept apart from [10] so that "how many execs
++ *           started" and "how many got as far as naming the image" differ by a number, not
++ *           by an inference.
++ *   [12..18] vnode_lookup() return values taken in load_init_program(), after BOTH the
++ *           SystemOS and the Data mounts returned, and before any launchd exec:
++ *               12 /System/Cryptexes/OS
++ *               13 /System/Cryptexes/App
++ *               14 /private/preboot
++ *               15 /System/Library/CoreServices/SpringBoard.app/SpringBoard
++ *               16 /usr/libexec/xpcproxy
++ *               17 /sbin/launchd
++ *               18 /System/Cryptexes        (round 36's discriminator: if OS is ENOENT but
++ *                                            Cryptexes resolves, one directory is missing;
++ *                                            if both are ENOENT the whole cryptex tree is
++ *                                            absent from this namespace)
++ *           0 = resolved, 2 = ENOENT, 13 = EACCES, 20 = ENOTDIR, 62 = ELOOP.
++ *   [19]    mnt_dev of the vnode found for [12] (/System/Cryptexes/OS), 0 when it did not
++ *           resolve -- tells the root tree apart from a cryptex tree by device, not by path.
++ *   [20]    mnt_dev of the vnode found for [14] (/private/preboot)
++ *   [21]    mnt_dev of the vnode found for [15], i.e. of the SpringBoard binary itself: the
++ *           one value that says which tree the GUI binaries live on
++ *   [22]    bitmap of the lookups that returned 0 (bit i = slot 12 + i) | count << 16
++ *   [23]    mnt_dev of rootvnode at that moment, so [19..21] can be read against the root
++ *   [24]    marker, payload 1: the round-45 path block did run (0 or stale = it did not)
++ *   [25..31] reserved, must stay 0
++ *
++ * Nothing here panics, returns, waits or changes an existing branch: the path block is a
++ * self-contained statement group inside load_init_program(), every store is a plain str, and
++ * the counters only read-modify-write their own slots.
++ */
++#ifndef NATIVE_BOOT_PROBE45_DECLARED
++#define NATIVE_BOOT_PROBE45_DECLARED 1
++__asm__(".globl _native_boot_probe45");
++__asm__(".zerofill __DATA, __bss, _native_boot_probe45, 256, 3");
++#endif
++/*
+  * D-24: on the DroidVM board the prelinked kext text is the only resident copy
+  * of the classes the boot-time virtio drivers derive from -- there is no kext
+  * directory on disk to reload them from after OSKextRemoveKextBootstrap()
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -964,6 +964,24 @@
+ 		native_boot_probe44[11] = ((uint64_t)probe_magic << 32) | probe_c1;
+ 		native_boot_probe44[12] = ((uint64_t)probe_magic << 32) | probe_pid;
+ 	}
++
++	/* DroidVM round 45: set_proc_name() calls, exact, in slot [11] of the round-45 array.
++	 * This is the "the exec got as far as naming the image" counter; it is written here and
++	 * not in execve() so that [10] - [11] is the number of execs that never reached image
++	 * activation.  Guarded like every other round-45 block: the harness's second application
++	 * preprocesses away.  Store only. */
++#ifndef NATIVE_BOOT_PROBE45_SETNAME
++#define NATIVE_BOOT_PROBE45_SETNAME 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe45[32];
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_named = (uint32_t)(native_boot_probe45[11] & 0xFFFFu) + 1u;
++
++		native_boot_probe45[11] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)(probe_named & 0xFFFFu);
++	}
++#endif
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
+@@ -4945,6 +4963,24 @@
+ 
+ 	memoryshot(VM_EXECVE, DBG_FUNC_NONE);
+ 
++	/* DroidVM round 45: execve() entries, one increment per call, in the round-45 array
++	 * (declared in osfmk/kern/startup.c).  Rounds 39 and 44 could only divide their counters
++	 * by two because the harness applies every board patch twice; the #ifndef guard makes the
++	 * duplicate textual copy preprocess away, so [10] and [9] are exact counts.  [11], written
++	 * by set_proc_name(), counts the same events one stage later.  Stores only. */
++#ifndef NATIVE_BOOT_PROBE45_EXECVE_ENTRY
++#define NATIVE_BOOT_PROBE45_EXECVE_ENTRY 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe45[32];
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_entries = (uint32_t)(native_boot_probe45[10] & 0xFFFFu) + 1u;
++
++		native_boot_probe45[10] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)(probe_entries & 0xFFFFu);
++	}
++#endif
++
+ 	muap.fname = uap->fname;
+ 	muap.argp = uap->argp;
+ 	muap.envp = uap->envp;
+@@ -5022,6 +5058,57 @@
+ 		    ((uint64_t)(probe_src & 0xFFu) << 16) | (uint64_t)((uint32_t)err & 0xFFFFu);
+ 		probe_fails = (uint32_t)(native_boot_probe44[7] & 0xFFFFu) + 1u;
+ 		native_boot_probe44[7] = ((uint64_t)probe_magic << 32) | (probe_fails & 0xFFFFu);
++	}
++
++	/* DroidVM round 45: the same failing execve(), but with 32 path bytes instead of 8 and an
++	 * exact failure counter.  Round 44's capture could not tell "/usr/app..." from either
++	 * "/usr/appleinternal/sbin/launchd.x" or "/usr/libexec/xpcproxy"; [0..7] now hold the first
++	 * 32 bytes, four ASCII characters per slot (see the layout next to native_boot_probe45 in
++	 * osfmk/kern/startup.c).  Inline on purpose, guarded so a second application of this patch
++	 * adds no second counter, and no control flow depends on any of it. */
++	if (err != 0) {
++#ifndef NATIVE_BOOT_PROBE45_EXECVE_FAIL
++#define NATIVE_BOOT_PROBE45_EXECVE_FAIL 1
++		{
++			extern volatile uint64_t native_boot_probe[32];
++			extern volatile uint64_t native_boot_probe45[32];
++			uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++			char probe_path[64];
++			vm_size_t probe_len = 0;
++			uint32_t probe_src = 0;
++			uint32_t probe_i;
++			uint32_t probe_j;
++			uint32_t probe_k;
++			uint32_t probe_word;
++			uint32_t probe_byte;
++
++			if (copyinstr(uap->fname, probe_path, sizeof(probe_path), &probe_len) != 0 &&
++			    probe_len == 0) {
++				for (probe_i = 0; probe_i < 32u; probe_i++) {
++					probe_path[probe_i] = (probe_i < 8u) ? p->p_comm[probe_i] : 0;
++				}
++				probe_len = 32;
++				probe_src = 1u;
++			}
++			if (probe_len > 32u) {
++				probe_len = 32u;
++			}
++			for (probe_i = 0; probe_i < 8u; probe_i++) {
++				probe_word = 0;
++				for (probe_j = 0; probe_j < 4u; probe_j++) {
++					probe_k = probe_i * 4u + probe_j;
++					probe_byte = (probe_k < probe_len) ?
++					    (uint32_t)(uint8_t)probe_path[probe_k] : 0u;
++					probe_word |= probe_byte << (8u * probe_j);
++				}
++				native_boot_probe45[probe_i] = ((uint64_t)probe_magic << 32) | probe_word;
++			}
++			native_boot_probe45[8] = ((uint64_t)probe_magic << 32) |
++			    ((uint64_t)(probe_src & 0xFFu) << 16) | (uint64_t)((uint32_t)err & 0xFFFFu);
++			native_boot_probe45[9] = ((uint64_t)probe_magic << 32) |
++			    (uint64_t)(((uint32_t)(native_boot_probe45[9] & 0xFFFFu) + 1u) & 0xFFFFu);
++		}
++#endif
+ 	}
+ 
+ 	return err;
+@@ -7419,6 +7506,76 @@
+ 	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+ 	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
+ #endif
++
++	/* DroidVM round 45: the namespace question round 44 could not answer.  The GUI binaries
++	 * live in the SystemOS cryptex on iOS 16, and launchd itself lives on the root volume; if
++	 * the cryptex is not mounted where launchd expects it, every GUI exec is an ENOENT while
++	 * the kernel stays healthy.  This block asks the kernel's own lookup -- the same
++	 * vnode_lookup()/namei path the exec would take, not a string compare -- once per path,
++	 * with the SystemOS and Data mounts both done and no launchd exec yet attempted.  The
++	 * answers go to slots [12..18] of the round-45 array (layout next to its declaration in
++	 * osfmk/kern/startup.c), the mnt_dev of three of the vnodes to [19..21], a success bitmap
++	 * to [22], rootvnode's mnt_dev to [23] and a "this block ran" marker to [24].
++	 *
++	 * Nothing here panics, returns or changes a branch: failures are recorded and ignored, and
++	 * every vnode the lookup hands back is vnode_put() before the next one.  Guarded like the
++	 * other round-45 blocks so a second application of this patch preprocesses away. */
++#ifndef NATIVE_BOOT_PROBE45_PATHS
++#define NATIVE_BOOT_PROBE45_PATHS 1
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe45[32];
++		static const char *const probe_paths[7] = {
++			"/System/Cryptexes/OS",
++			"/System/Cryptexes/App",
++			"/private/preboot",
++			"/System/Library/CoreServices/SpringBoard.app/SpringBoard",
++			"/usr/libexec/xpcproxy",
++			"/sbin/launchd",
++			"/System/Cryptexes",
++		};
++		vfs_context_t probe_ctx = vfs_context_current();
++		uint32_t probe_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t probe_bitmap = 0;
++		uint32_t probe_found = 0;
++		uint32_t probe_i;
++		vnode_t probe_vp;
++		dev_t probe_dev;
++		int probe_err;
++
++		for (probe_i = 0; probe_i < 7u; probe_i++) {
++			probe_vp = NULLVP;
++			probe_dev = (dev_t)NODEV;
++			probe_err = vnode_lookup(probe_paths[probe_i], 0, &probe_vp, probe_ctx);
++			native_boot_probe45[12 + probe_i] = ((uint64_t)probe_magic << 32) |
++			    (uint64_t)((uint32_t)probe_err & 0xFFFFu);
++			if (probe_vp != NULLVP) {
++				probe_dev = vnode_mount(probe_vp)->mnt_dev;
++				if (probe_i == 0u) {
++					native_boot_probe45[19] = ((uint64_t)probe_magic << 32) |
++					    (uint64_t)((uint32_t)probe_dev);
++				} else if (probe_i == 2u) {
++					native_boot_probe45[20] = ((uint64_t)probe_magic << 32) |
++					    (uint64_t)((uint32_t)probe_dev);
++				} else if (probe_i == 3u) {
++					native_boot_probe45[21] = ((uint64_t)probe_magic << 32) |
++					    (uint64_t)((uint32_t)probe_dev);
++				}
++				vnode_put(probe_vp);
++				probe_vp = NULLVP;
++			}
++			if (probe_err == 0) {
++				probe_bitmap |= (uint32_t)1u << probe_i;
++				probe_found++;
++			}
++		}
++		native_boot_probe45[22] = ((uint64_t)probe_magic << 32) |
++		    ((uint64_t)(probe_found & 0xFFFFu) << 16) | (uint64_t)(probe_bitmap & 0xFFFFu);
++		native_boot_probe45[23] = ((uint64_t)probe_magic << 32) |
++		    (uint64_t)((uint32_t)vnode_mount(rootvnode)->mnt_dev);
++		native_boot_probe45[24] = ((uint64_t)probe_magic << 32) | 1u;
++	}
++#endif
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
