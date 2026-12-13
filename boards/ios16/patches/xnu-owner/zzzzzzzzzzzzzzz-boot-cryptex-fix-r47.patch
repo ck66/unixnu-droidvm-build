@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7614,6 +7614,305 @@
+@@ -7614,6 +7614,312 @@
  	"/sbin/launchd",
  };
  
@@ -266,23 +266,31 @@
 +		uint32_t magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
 +		uint32_t i;
 +		uint32_t word;
++		uint32_t target_len = 0;
 +
-+		/* [30..35] six path lookups, [36] how the sequence ended, [37..40] the view
-+		 * target, [41] the owner chain's lookups re-measured through the view,
-+		 * [42] this block ran. */
++		while (target_len < (uint32_t)sizeof(native_cryptex_view_target) &&
++		    native_cryptex_view_target[target_len] != 0) {
++			target_len++;
++		}
++
++		/* [30..35] six path lookups, [36] how the sequence ended, [37] the view target's
++		 * length plus the two mount outcomes, [38..40] the target, [41] the owner chain's
++		 * lookups re-measured through the view and the SpringBoard errno as one byte each,
++		 * [42] this block ran.  Every payload stays inside the low 32 bits: the high half
++		 * of each slot is the stamp, and a payload bit at 32 would destroy it. */
 +		for (i = 0; i < 6u; i++) {
 +			native_boot_probe46[30 + i] = ((uint64_t)magic << 32) |
 +			    (uint64_t)((uint32_t)native_cryptex_lookup(paths47[i]) & 0xFFFFu);
 +		}
 +		native_boot_probe46[36] = ((uint64_t)magic << 32) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_mode & 0xFFu) << 8) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_stage & 0xFFu) << 16) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_dir_status & 0xFFu) << 24) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_data_dir_status & 0xFFu) << 32) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_data_mount_status & 0xFFu) << 40);
++		    ((uint64_t)((uint32_t)native_cryptex_fix_mode & 0xFFu)) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_stage & 0xFFu) << 8) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_dir_status & 0xFFu) << 16) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_data_dir_status & 0xFFu) << 24);
 +		native_boot_probe46[37] = ((uint64_t)magic << 32) |
-+		    (uint64_t)((uint32_t)(strnlen(native_cryptex_view_target,
-+		    sizeof(native_cryptex_view_target)) + 1) & 0xFFFFu);
++		    (uint64_t)((target_len + 1u) & 0xFFFFu) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_data_mount_status & 0xFFu) << 16) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_mount_status & 0xFFu) << 24);
 +		for (i = 0; i < 3u; i++) {
 +			size_t at = (size_t)i * 8u;
 +			word = 0;
@@ -297,8 +305,7 @@
 +		    (uint64_t)((uint32_t)native_owner_cache_bind_mountpoint & 0xFFu) |
 +		    ((uint64_t)((uint32_t)native_owner_cache_bind_lookup & 0xFFu) << 8) |
 +		    ((uint64_t)((uint32_t)native_owner_cache_bind_file & 0xFFu) << 16) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_mount_status & 0xFFu) << 24) |
-+		    ((uint64_t)((uint32_t)native_cryptex_fix_status & 0xFFu) << 32);
++		    ((uint64_t)((uint32_t)native_cryptex_fix_status & 0xFFu) << 24);
 +		native_boot_probe46[42] = ((uint64_t)magic << 32) | 1u;
 +	}
 +}
@@ -306,7 +313,7 @@
  /*
   * load_init_program
   *
-@@ -7756,6 +8055,11 @@
+@@ -7756,6 +8062,11 @@
  #if CONFIG_MEMORYSTATUS
  	(void) memorystatus_init_at_boot_snapshot();
  #endif /* CONFIG_MEMORYSTATUS */
@@ -320,7 +327,7 @@
  	/* Check for boot-arg suffix first */
 --- a/bsd/vfs/vfs_lookup.c
 +++ b/bsd/vfs/vfs_lookup.c
-@@ -358,6 +358,62 @@
+@@ -358,6 +358,67 @@
  		AUDIT_ARG(upath, ut->uu_cdir, cnp->cn_pnbuf, ARG_UPATH2);
  	}
  #endif /* CONFIG_AUDIT */
@@ -340,9 +347,14 @@
 +	{
 +		extern char native_cryptex_view_target[192];
 +		extern volatile uint64_t native_cryptex_view_magic;
-+		const size_t target_len = strnlen(native_cryptex_view_target,
-+		    sizeof(native_cryptex_view_target));
++		size_t target_len = 0;
 +
++		/* libkern exports strlen and strncmp but not strnlen on every
++		 * configuration, so the bound is walked here. */
++		while (target_len < sizeof(native_cryptex_view_target) &&
++		    native_cryptex_view_target[target_len] != 0) {
++			target_len++;
++		}
 +		if (native_cryptex_view_magic == UINT64_C(0x554E583147) &&
 +		    target_len > 0 && target_len < sizeof(native_cryptex_view_target) &&
 +		    native_cryptex_view_target[0] == '/') {
