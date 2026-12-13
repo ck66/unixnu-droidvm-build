@@ -1,0 +1,385 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7614,6 +7614,305 @@
+ 	"/sbin/launchd",
+ };
+ 
++/* DroidVM round 47: the SystemOS cryptex where 20F66 keeps it, plus the way in.
++ *
++ * Round 46 measured where this port puts the volume: /private/preboot, one level too high.
++ * 20F66's own kernel names the volume's home twice -- bsd/vm/vm_unix.c:410-434 lists
++ * /private/preboot/Cryptexes/OS beside /System/Cryptexes/OS among the dyld shared cache
++ * directories, and :2536-2538 defines the cryptex path as <preboot>/Cryptexes -- and the
++ * root volume's own /System/Cryptexes/OS is a symlink into it: os.img's /System/Cryptexes
++ * holds exactly two entries, App and OS, and the inodes behind them carry the
++ * com.apple.fs.symlink xattr.  So a lookup of /System/Cryptexes/OS fails with ENOENT
++ * because the symlink's target does not exist, not because the root volume lacks the entry.
++ *
++ * This code makes the target exist and then republishes the two upstream spellings:
++ *   1. create <preboot>/Cryptexes/OS and mount the SystemOS volume there -- the literal
++ *      upstream layout.  It is attempted first and is expected to fail here, because this
++ *      guest's root volume is sealed and read-only and its /private/preboot is an empty
++ *      directory (both volumes' images were read for rounds 36 and 47);
++ *   2. failing that, create Cryptexes/OS on the one writable volume the guest has -- the
++ *      owner chain mounts the scratch Data volume at /private/var -- and bindfs the cryptex
++ *      root onto it: the same relative layout under a preboot-shaped tree, with a mount
++ *      point the sealed root volume cannot provide;
++ *   3. failing that, the volume the owner chain already mounted at /private/preboot is that
++ *      same tree, so the view simply points there.
++ * The view itself is the lookup translation in bsd/vfs/vfs_lookup.c: a bindfs onto
++ * /System/Cryptexes/OS needs a target directory on the sealed root volume, which is exactly
++ * why the bindfs attempt in native_owner_cache_prepare() has always returned ENOENT.
++ *
++ * Nothing here panics, returns early or changes a control-flow decision; every failure is
++ * recorded in the probe slots below and the worst case is round 46's status quo.  Every
++ * vnode handed back by a lookup is put back. */
++volatile int native_cryptex_fix_stage = 0;          /* how far the sequence got, 1..6 */
++volatile int native_cryptex_fix_status = -1;        /* SpringBoard through the view, or -1 */
++volatile int native_cryptex_fix_dir_status = -1;    /* mkdir <preboot>/Cryptexes/OS */
++volatile int native_cryptex_fix_mount_status = -1;  /* mount at that point */
++volatile int native_cryptex_fix_data_dir_status = -1;   /* mkdir <data>/Cryptexes/OS */
++volatile int native_cryptex_fix_data_mount_status = -1; /* bindfs onto it */
++volatile int native_cryptex_fix_mode = 0;           /* 1 upstream point, 2 Data point, 3 view */
++char native_cryptex_view_target[192];               /* "" (or an unpublished buffer) = off */
++volatile uint64_t native_cryptex_view_magic = 0;    /* 0x554E583147 once the target is ready */
++
++static int
++native_cryptex_lookup(const char *path)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, 0, &vp, vfs_context_current());
++	if (vp != NULLVP) {
++		vnode_put(vp);
++	}
++	return error;
++}
++
++/* Create every missing directory on the way to `path`, in place.  A path that resolves
++ * already costs one lookup per component and nothing else; the root component is assumed. */
++static int
++native_cryptex_mkdirs(char *path, size_t cap)
++{
++	vfs_context_t ctx = vfs_context_current();
++	size_t len = strlen(path);
++	size_t at;
++
++	if (len == 0 || len + 1 > cap) {
++		return ENAMETOOLONG;
++	}
++	for (at = 1; at <= len; at++) {
++		char hold;
++		int error;
++
++		if (path[at] != '/' && path[at] != 0) {
++			continue;
++		}
++		if (at == 1) {
++			continue;
++		}
++		hold = path[at];
++		path[at] = 0;
++		error = native_cryptex_lookup(path);
++		if (error == ENOENT) {
++			/* The parent is complete by induction: this loop walks left to right. */
++			size_t cut = at;
++			vnode_t dvp = NULLVP;
++			vnode_t nvp = NULLVP;
++			struct componentname cn;
++			struct vnode_attr va;
++
++			while (cut > 0 && path[cut - 1] != '/') {
++				cut--;
++			}
++			if (cut == 0) {
++				path[at] = hold;
++				return EINVAL;
++			}
++			path[cut - 1] = 0;
++			error = vnode_lookup(path, 0, &dvp, ctx);
++			if (error == 0) {
++				bzero(&cn, sizeof(cn));
++				cn.cn_nameiop = LOOKUP;
++				cn.cn_flags = ISLASTCN;
++				cn.cn_context = ctx;
++				cn.cn_pnbuf = path;
++				cn.cn_pnlen = (int)cap;
++				cn.cn_nameptr = path + cut;
++				cn.cn_namelen = (int)(at - cut);
++				VATTR_INIT(&va);
++				VATTR_SET(&va, va_uid, 0);
++				VATTR_SET(&va, va_gid, 0);
++				VATTR_SET(&va, va_mode, (mode_t)0755);
++				VATTR_SET(&va, va_type, VDIR);
++				error = VNOP_MKDIR(dvp, &nvp, &cn, &va, ctx);
++				if (nvp != NULLVP) {
++					vnode_put(nvp);
++					nvp = NULLVP;
++				}
++				vnode_put(dvp);
++				dvp = NULLVP;
++				if (error == EEXIST) {
++					error = 0;
++				}
++			}
++			path[cut - 1] = '/';
++		}
++		path[at] = hold;
++		if (error) {
++			return error;
++		}
++	}
++	return 0;
++}
++
++/* The same mount call the owner chain makes, aimed at another directory: same user-mount
++ * payload, same read-only flag, one volume, no new authority. */
++static int
++native_cryptex_mount_at(proc_t p, user_addr_t scratch, const char *point, const char *device_path)
++{
++	uint8_t mount_data[0x150];
++	user64_addr_t spec = scratch + 0x160;
++	uint64_t mount_flags = MNT_RDONLY;
++	uint16_t mount_mode = 1;
++	uint32_t anonymous_owner = 99;
++	struct mount_args request = {.type = scratch + 0x800, .path = scratch + 0x820,
++	    .flags = MNT_RDONLY, .data = scratch + 0x900};
++	int32_t result = 0;
++	int error;
++
++	bzero(mount_data, sizeof(mount_data));
++	memcpy(mount_data, &spec, sizeof(spec));
++	memcpy(mount_data + 8, &mount_flags, sizeof(mount_flags));
++	memcpy(mount_data + 16, &mount_mode, sizeof(mount_mode));
++	memcpy(mount_data + 0x144, &anonymous_owner, sizeof(anonymous_owner));
++	memcpy(mount_data + 0x148, &anonymous_owner, sizeof(anonymous_owner));
++	if ((error = copyout("apfs", request.type, 5)) != 0 ||
++	    (error = copyout(point, request.path, strlen(point) + 1)) != 0 ||
++	    (error = copyout(device_path, spec, strlen(device_path) + 1)) != 0 ||
++	    (error = copyout(mount_data, request.data, sizeof(mount_data))) != 0) {
++		return error;
++	}
++	return mount(p, &request, &result);
++}
++
++/* bindfs <source> onto <point>: the direction that needs a directory the guest can create. */
++static int
++native_cryptex_bind_at(proc_t p, user_addr_t scratch, const char *source, const char *point)
++{
++	struct mount_args request = {.type = scratch + 0x800, .path = scratch + 0x820,
++	    .flags = MNT_RDONLY, .data = scratch + 0x900};
++	int32_t result = 0;
++	int error;
++
++	if ((error = copyout("bindfs", request.type, 7)) != 0 ||
++	    (error = copyout(point, request.path, strlen(point) + 1)) != 0 ||
++	    (error = copyout(source, request.data, strlen(source) + 1)) != 0) {
++		return error;
++	}
++	return mount(p, &request, &result);
++}
++
++#define NATIVE_CRYPTEX_SPRINGBOARD \
++	"/System/Cryptexes/OS/System/Library/CoreServices/SpringBoard.app/SpringBoard"
++#define NATIVE_CRYPTEX_UPSTREAM_POINT "/private/preboot/Cryptexes/OS"
++#define NATIVE_CRYPTEX_DATA_POINT "/private/var/Cryptexes/OS"
++
++static void
++native_cryptex_layout_fix(proc_t p, user_addr_t scratch)
++{
++	char buf[192];
++	const char *device = native_owner_cache_device_path;
++	int error;
++
++	if (native_owner_cache_stage != 6) {
++		/* The owner chain did not mount the volume at all: nothing to relocate. */
++		native_cryptex_fix_status = native_owner_cache_stage;
++		goto record;
++	}
++	if (device[0] != '/' || strncmp(device, "/dev/", 5) != 0) {
++		native_cryptex_fix_status = ENOENT;
++		goto record;
++	}
++	native_cryptex_fix_stage = 1;
++	strlcpy(buf, NATIVE_CRYPTEX_UPSTREAM_POINT, sizeof(buf));
++	native_cryptex_fix_dir_status = error = native_cryptex_mkdirs(buf, sizeof(buf));
++	if (error == 0) {
++		native_cryptex_fix_stage = 2;
++		native_cryptex_fix_mount_status = error =
++		    native_cryptex_mount_at(p, scratch, NATIVE_CRYPTEX_UPSTREAM_POINT, device);
++		if (error == 0) {
++			native_cryptex_fix_mode = 1;
++			strlcpy(native_cryptex_view_target, NATIVE_CRYPTEX_UPSTREAM_POINT,
++			    sizeof(native_cryptex_view_target));
++			native_cryptex_fix_stage = 3;
++		}
++	}
++	if (native_cryptex_fix_mode == 0) {
++		/* The Data volume is the one writable filesystem this guest has; the owner chain
++		 * mounts it at /private/var and its own stage 4 says it is not read-only. */
++		strlcpy(buf, NATIVE_CRYPTEX_DATA_POINT, sizeof(buf));
++		native_cryptex_fix_data_dir_status = error = native_cryptex_mkdirs(buf, sizeof(buf));
++		if (error == 0) {
++			native_cryptex_fix_stage = 4;
++			native_cryptex_fix_data_mount_status = error =
++			    native_cryptex_bind_at(p, scratch, "/private/preboot", NATIVE_CRYPTEX_DATA_POINT);
++			if (error == 0) {
++				native_cryptex_fix_mode = 2;
++				strlcpy(native_cryptex_view_target, NATIVE_CRYPTEX_DATA_POINT,
++				    sizeof(native_cryptex_view_target));
++				native_cryptex_fix_stage = 5;
++			}
++		}
++	}
++	if (native_cryptex_fix_mode == 0) {
++		native_cryptex_fix_mode = 3;
++		strlcpy(native_cryptex_view_target, "/private/preboot",
++		    sizeof(native_cryptex_view_target));
++		native_cryptex_fix_stage = 6;
++	}
++	/* Publish the view: from here on namei translates the two upstream spellings. */
++	native_cryptex_view_magic = UINT64_C(0x554E583147);
++	/* Re-measure the owner chain's own lookups through it, so the numbers the host reads
++	 * describe the end state instead of the pre-fix attempt.  bind_dyld, bind_libsystem and
++	 * bind_status keep their original meaning: this port's cryptex /usr/lib carries neither
++	 * dyld nor libSystem.B.dylib (round 36 table C), and no bindfs is attempted at the
++	 * sealed root's /System/Cryptexes/OS. */
++	native_owner_cache_bind_mountpoint = native_cryptex_lookup("/System/Cryptexes/OS");
++	(void) snprintf(buf, sizeof(buf), "%s/usr/lib", native_cryptex_view_target);
++	native_owner_cache_bind_lookup = native_cryptex_lookup(buf);
++	(void) snprintf(buf, sizeof(buf), "%s/usr/lib/libobjc-trampolines.dylib",
++	    native_cryptex_view_target);
++	native_owner_cache_bind_file = native_cryptex_lookup(buf);
++	native_cryptex_fix_status = native_cryptex_lookup(NATIVE_CRYPTEX_SPRINGBOARD);
++
++record:
++	{
++		extern volatile uint64_t native_boot_probe[32];
++		extern volatile uint64_t native_boot_probe46[64];
++		static const char *const paths47[6] = {
++			"/private/preboot/Cryptexes/OS/System/Library/CoreServices/SpringBoard.app/SpringBoard",
++			NATIVE_CRYPTEX_SPRINGBOARD,
++			"/private/var/Cryptexes",
++			NATIVE_CRYPTEX_DATA_POINT,
++			"/private/preboot/Cryptexes",
++			"/private/preboot",
++		};
++		uint32_t magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t i;
++		uint32_t word;
++
++		/* [30..35] six path lookups, [36] how the sequence ended, [37..40] the view
++		 * target, [41] the owner chain's lookups re-measured through the view,
++		 * [42] this block ran. */
++		for (i = 0; i < 6u; i++) {
++			native_boot_probe46[30 + i] = ((uint64_t)magic << 32) |
++			    (uint64_t)((uint32_t)native_cryptex_lookup(paths47[i]) & 0xFFFFu);
++		}
++		native_boot_probe46[36] = ((uint64_t)magic << 32) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_mode & 0xFFu) << 8) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_stage & 0xFFu) << 16) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_dir_status & 0xFFu) << 24) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_data_dir_status & 0xFFu) << 32) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_data_mount_status & 0xFFu) << 40);
++		native_boot_probe46[37] = ((uint64_t)magic << 32) |
++		    (uint64_t)((uint32_t)(strnlen(native_cryptex_view_target,
++		    sizeof(native_cryptex_view_target)) + 1) & 0xFFFFu);
++		for (i = 0; i < 3u; i++) {
++			size_t at = (size_t)i * 8u;
++			word = 0;
++			for (size_t k = 0; k < 8u; k++) {
++				char c = ((at + k) < sizeof(native_cryptex_view_target)) ?
++				    native_cryptex_view_target[at + k] : 0;
++				word |= (uint32_t)(uint8_t)c << (8u * (uint32_t)k);
++			}
++			native_boot_probe46[38 + i] = ((uint64_t)magic << 32) | (uint64_t)word;
++		}
++		native_boot_probe46[41] = ((uint64_t)magic << 32) |
++		    (uint64_t)((uint32_t)native_owner_cache_bind_mountpoint & 0xFFu) |
++		    ((uint64_t)((uint32_t)native_owner_cache_bind_lookup & 0xFFu) << 8) |
++		    ((uint64_t)((uint32_t)native_owner_cache_bind_file & 0xFFu) << 16) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_mount_status & 0xFFu) << 24) |
++		    ((uint64_t)((uint32_t)native_cryptex_fix_status & 0xFFu) << 32);
++		native_boot_probe46[42] = ((uint64_t)magic << 32) | 1u;
++	}
++}
++
+ /*
+  * load_init_program
+  *
+@@ -7756,6 +8055,11 @@
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
++
++	/* DroidVM round 47: both owner mounts are done (SystemOS at /private/preboot, the scratch
++	 * Data volume at /private/var) and launchd has not been exec'd yet, which is the only
++	 * moment the cryptex can be moved to the point 20F66 asks for and the view published. */
++	native_cryptex_layout_fix(p, (user_addr_t)scratch_addr);
+ 
+ #if DEBUG || DEVELOPMENT
+ 	/* Check for boot-arg suffix first */
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -358,6 +358,62 @@
+ 		AUDIT_ARG(upath, ut->uu_cdir, cnp->cn_pnbuf, ARG_UPATH2);
+ 	}
+ #endif /* CONFIG_AUDIT */
++
++	/*
++	 * DroidVM round 47: /System/Cryptexes/OS is how the root volume reaches the SystemOS
++	 * cryptex -- os.img's /System/Cryptexes holds exactly App and OS and both inodes carry
++	 * the com.apple.fs.symlink xattr -- and 20F66's kernel names the volume's home as
++	 * /private/preboot/Cryptexes/OS (bsd/vm/vm_unix.c:410-434 and :2536-2538).  Neither
++	 * spelling has a directory on this guest's sealed root volume for a mount or a bindfs to
++	 * land on, so both are translated here, in the one place a firmlink is translated --
++	 * before any component is walked -- to the directory native_cryptex_layout_fix() prepared
++	 * and into which the same volume was mounted or bound.  Only these two prefixes are
++	 * rewritten; the target is empty (or its buffer unpublished) until that function says
++	 * otherwise, a path that would not fit the buffer is left alone rather than truncated,
++	 * and nothing else about the lookup changes. */
++	{
++		extern char native_cryptex_view_target[192];
++		extern volatile uint64_t native_cryptex_view_magic;
++		const size_t target_len = strnlen(native_cryptex_view_target,
++		    sizeof(native_cryptex_view_target));
++
++		if (native_cryptex_view_magic == UINT64_C(0x554E583147) &&
++		    target_len > 0 && target_len < sizeof(native_cryptex_view_target) &&
++		    native_cryptex_view_target[0] == '/') {
++			static const char *const view_prefix[2] = {
++				"/System/Cryptexes/OS",
++				"/private/preboot/Cryptexes/OS",
++			};
++			uint32_t view_i;
++
++			for (view_i = 0; view_i < 2u; view_i++) {
++				size_t prefix_len = strlen(view_prefix[view_i]);
++				size_t path_len = strlen(cnp->cn_pnbuf);
++
++				if (path_len < prefix_len ||
++				    strncmp(cnp->cn_pnbuf, view_prefix[view_i], prefix_len) != 0 ||
++				    (cnp->cn_pnbuf[prefix_len] != 0 &&
++				    cnp->cn_pnbuf[prefix_len] != '/')) {
++					continue;
++				}
++				if (prefix_len == target_len &&
++				    strncmp(cnp->cn_pnbuf, native_cryptex_view_target,
++				    target_len) == 0) {
++					break;  /* already the target */
++				}
++				if (target_len + (path_len - prefix_len) + 1 >
++				    (size_t)cnp->cn_pnlen) {
++					break;  /* would not fit: leave the path as written */
++				}
++				memmove(cnp->cn_pnbuf + target_len, cnp->cn_pnbuf + prefix_len,
++				    path_len - prefix_len + 1);
++				memcpy(cnp->cn_pnbuf, native_cryptex_view_target, target_len);
++				ndp->ni_pathlen = (u_int)(target_len +
++				    (path_len - prefix_len) + 1);
++				break;
++			}
++		}
++	}
+ 
+ 	/*
+ 	 * Do not allow empty pathnames
