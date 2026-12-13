@@ -1,1 +1,1 @@
-r43-client-id: name+pid of the display client (probe[19,20,29,30,21]) and the shape of what we publish (probe[22..25,31]) + per-key consumer read counts (probe[26..28])
+r43-client-id (v2): read the client's name via the exported proc_name(pid,buf,size) accessor (struct proc fields are opaque to a kext); slots 19/20/29/30 name, 21 pid, 22..25/31 shape, 26..28 read counts

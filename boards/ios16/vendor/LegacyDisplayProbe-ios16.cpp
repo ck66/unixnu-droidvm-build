@@ -490,11 +490,16 @@ void native_legacy_client_enter(task_t task,uint32_t type) {
     native_legacy_client_calls=native_legacy_client_calls+1;native_legacy_client_task=(uintptr_t)task;
     native_legacy_client_type=type;
     // Round 43: resolve the client's process.  get_bsdtask_info() returns the proc_t XNU attached to
-    // the task (set_bsdtask_info() in bsd/kern/kern_fork.c); p_comm is char[MAXCOMLEN+1] = 17 bytes at
-    // bsd/sys/proc.h:150 and MAXCOMLEN = 16 (bsd/sys/param.h:95), so bytes 0..15 are always in bounds.
-    // No struct offset is hard-coded: p_comm is a field access on the kernel's own proc_t.
+    // the task (set_bsdtask_info() in bsd/kern/kern_fork.c) and proc_pid() reads its pid -- both are
+    // plain BSD functions declared in the public sys/proc.h, so they link without the kernel-private
+    // proc layout.  struct proc's *fields* are opaque to a kext (EXPORT_HDRS does not carry
+    // proc_internal.h), so p_comm is read through the exported accessor proc_name(pid,buf,size)
+    // (bsd/sys/proc.h:281), not by dereferencing the pointer: proc_name() strlcpy's p_comm into buf
+    // and NUL-terminates, and writes an empty buf when the pid is gone, so a null proc -> empty name.
     proc_t proc=task?(proc_t)get_bsdtask_info(task):nullptr;
     native_legacy_client_pid=proc?proc_pid(proc):0;
+    char nameBuf[17]={0};
+    if(native_legacy_client_pid>0)proc_name(native_legacy_client_pid,nameBuf,(int)sizeof(nameBuf));
     // Round 39, slots 1 and 2: the framebuffer user client was opened, and by whom. Only a user task
     // can reach newUserClient() (IOConnectTrap), so a non-zero pid here is the "a process is talking
     // to the display" fact, and a zero slot 1 says no process ever did.
@@ -504,10 +509,7 @@ void native_legacy_client_enter(task_t task,uint32_t type) {
     // restate the pid in slot 21.  A null proc leaves the chunks 0, which decodes to an empty name --
     // itself the answer to "did we ever get a process here".
     uint32_t nameChunk[4]={0u,0u,0u,0u};
-    if(proc) {
-        const char *comm=proc->p_comm;
-        for(unsigned i=0;i<16;++i)nameChunk[i>>2]|=(uint32_t)(uint8_t)comm[i]<<((i&3u)*8u);
-    }
+    for(unsigned i=0;i<16;++i)nameChunk[i>>2]|=(uint32_t)(uint8_t)nameBuf[i]<<((i&3u)*8u);
     native_legacy_client_name(0,nameChunk[0]);native_legacy_client_name(1,nameChunk[1]);
     native_legacy_client_name(2,nameChunk[2]);native_legacy_client_name(3,nameChunk[3]);
     native_legacy_pub_shape(0,(uint32_t)native_legacy_client_pid);
