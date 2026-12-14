@@ -1,0 +1,23 @@
+r51-dotpitch: answer the 20F66 display client's selector 28 (getDotPitch) and 29 (dot-pitch
+normalised size) -- the pair the r50 guest stopped on.
+The r50 guest recorded sel=28 rc=0x2f0 and sel=29 rc=0x2c7 (the r50 ring's two newest entries),
+while 8/15/22/33/57/74/79 were accepted.  The family's 20F66 handlers and provider slots say:
+* 28: handler 0xfffffff004c02a40 -> slot 188 (0xfffffff004c1f128), which reads the 4-byte OSData
+  property "dot-pitch" (string 0xfffffff003f6e8cd) from this+0x13e8 and stores its first u32;
+  missing property -> kIOReturnNotFound (0xe00002f0), exactly the r50 rc.  Output is a u32.
+* 29: handler 0xfffffff004c02a98 -> slot 189 (0xfffffff004c1f260): calls 188 for the pitch
+  (non-zero rcs become 0xe00002c7; pitch 0 becomes 0xe00002f0), then writes two IEEE-754
+  single floats: out[0] = ucvtf([this+0x145c]) / ucvtf(pitch) at 0x4c1f2c8..2e0, out[1] =
+  ucvtf([this+0x1458]) / ucvtf(pitch) at 0x4c1f2e4..2fc.  Selector 8's provider (0x4c267ac)
+  maps +0x1458 -> first output (width) and +0x145c -> second (height), so 29's struct is
+  (height/pitch, width/pitch) and the unit is inches because pitch divides pixels.
+The geometry selector 8 reports here is 1024x1366 (logical points of a 12.9" panel; native
+2732x2048 at 264 ppi -> 132.3 points per inch).  So the honest u32 pitch at this geometry is
+132: 28 returns 132 and 29 returns 1366/132 = 10.3485 then 1024/132 = 7.7576, a 12.93" diagonal.
+The r21H461 emulation's 264 was a physical-pixel ppi and answered 29 with zeros; 264 would halve
+the physical size at this geometry.  This backend's getDotPitch override also returns the same
+constant so the family's own slot-188 route agrees with case 28; selectors 28/29 are kept out of
+the family forward like 8 because our display object never fills +0x1458/+0x145c.
+Selector 57 is untouched: 20F66's slot-206 body 0x4c1ced4 writes 6 then returns 0xe00002c7;
+the boot bitmap contains it (it was called), and it did not stop the sequence (28/29 followed).
+Selectors 3/4/5/6 are untouched.

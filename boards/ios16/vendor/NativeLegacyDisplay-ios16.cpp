@@ -224,6 +224,14 @@ static uint32_t gSelectorCalls[64];
 // identity ramp instead.  A GOP panel has no LUT, so the only truthful "current table" is this one.
 static uint32_t gGammaRamp[3*0x101];
 static uint32_t gGammaRampSet;
+// Round 51: the panel's dot pitch (selector 28), in dots/pixels per inch.  20F66's getDotPitch
+// (provider slot 188, 0xfffffff004c1f128) returns a u32 read from the 4-byte "dot-pitch" OSData
+// property (name at 0xfffffff003f6e8cd), and selector 29 (slot 189, 0xfffffff004c1f260) divides
+// its two u32 geometry fields by that value as floats (ucvtf + fdiv), so the unit that makes 29
+// a length is pixels per inch and its result is inches.  1024x1366 is the logical-point geometry
+// of a 12.9" panel (native 2732x2048 = 264 ppi -> 132.3 points per inch); 132 is the integer
+// pitch at the geometry selector 8 reports, and gives 29 a true 12.93" diagonal (7.76" x 10.35").
+static const uint32_t kDotPitch=132;
 // A hidden instance of the family's own user client, used as a *translator*: its externalMethod knows the
 // selector table and the argument layouts (it is the code the render server was written against), and it
 // acts on our provider, so its answers come from this display.  It is created through the family's own
@@ -362,8 +370,11 @@ public:
         // because its provider method is this class's slot 212; 78/79/84 are in the switch too.
         // Its answer is used as is (success or error); a failure falls through to the answers
         // below and the selector keeps the family's error code instead of a fabricated success.
+        // 8, 28 and 29 are answered by this file: 8 is our geometry, 28 our dot pitch, and 29 must
+        // divide that same geometry (the family's slot 189 reads +0x1458/+0x145c, which this
+        // backend never populates -- selector 8 was already kept out of the family for that reason).
         IOReturn fallback=kIOReturnUnsupported;
-        if(selector<=58 && selector!=8) {
+        if(selector<=58 && selector!=8 && selector!=28 && selector!=29) {
             const IOReturn answer=familyMethod(selector,args,&familyStatus);
             if(answer==kIOReturnSuccess)return answer;
             fallback=answer;
@@ -455,6 +466,29 @@ public:
             }
             memcpy(table+0x101,table,0x101*sizeof(uint32_t));
             memcpy(table+0x202,table,0x101*sizeof(uint32_t));
+            return kIOReturnSuccess;
+        }
+        case 28:    // getDotPitch: one u32 scalar output.  20F66 handler 0xfffffff004c02a40 calls
+                    // slot 188 (base body 0xfffffff004c1f128), which reads the 4-byte "dot-pitch"
+                    // OSData property (0xfffffff003f6e8cd) and stores its first u32; the unit is
+                    // dots per inch (see kDotPitch), not a distance per dot.
+            if(!args || !args->scalarOutput || args->scalarOutputCount<1)
+                return kIOReturnBadArgument;
+            args->scalarOutput[0]=kDotPitch;
+            return kIOReturnSuccess;
+        case 29: {  // dot-pitch-normalised display size: an 8-byte structure output, two IEEE-754
+                    // binary32 floats.  Slot 189 (0xfffffff004c1f260) first calls 188 with a stack
+                    // u32, then: ucvtf/fdiv of [this+0x145c] by it -> out[0] (0x4c1f2c8-0x4c1f2e0),
+                    // and of [this+0x1458] by it -> out[1] (0x4c1f2e4-0x4c1f2fc).  Selector 8's
+                    // provider (0x4c267dc/0x4c26804) maps +0x1458 to its first output (width) and
+                    // +0x145c to its second (height), so the pair here is height/pitch then
+                    // width/pitch -- the same reversed order slot 189 produces -- in inches.
+            if(!args || !args->structureOutput || args->structureOutputSize<8)
+                return kIOReturnBadArgument;
+            const float pitch=(float)kDotPitch;
+            float *out=static_cast<float *>(args->structureOutput);
+            out[0]=(float)gDisplayHeight/pitch;
+            out[1]=(float)gDisplayWidth/pitch;
             return kIOReturnSuccess;
         }
         case 33:    // setVideoPowerSaving: the loader owns the panel's power; nothing to change.
@@ -1375,17 +1409,14 @@ out:
         if(accepted)addValidated(request);else removeValidated(request);
         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
     }
-    // The original slot-188 caller passes a uint32_t output and consumes an
-    // IOReturn. Its implementation assumes an AppleARMIODevice provider.
-    // Query our actual generic provider instead; GOP supplies no dot pitch.
+    // Round 51: original slot-188 (0xfffffff004c1f128) returns the u32 from a 4-byte "dot-pitch"
+    // OSData property on the platform object at this+0x13e8.  Our generic provider has no such
+    // property, and selector 29 divides the selector-8 geometry by this value as float, so the
+    // value is chosen for the geometry this backend reports (1024x1366 logical points on a 12.9"
+    // panel = 132.3 points per inch; see kDotPitch).  Same constant as case 28 above.
     IOReturn getDotPitch(uint32_t *pitch) override {
         if(!pitch)return kIOReturnBadArgument;
-        *pitch=0;IOService *provider=getProvider();if(!provider)return kIOReturnNotReady;
-        OSObject *property=provider->getProperty("dot-pitch");
-        if(!property)return kIOReturnNotFound;
-        OSData *data=OSDynamicCast(OSData,property);
-        if(!data || data->getLength()!=sizeof(*pitch))return kIOReturnBadArgument;
-        memcpy(pitch,data->getBytesNoCopy(),sizeof(*pitch));return kIOReturnSuccess;
+        *pitch=kDotPitch;return kIOReturnSuccess;
     }
     // Selector 74 enumerates optional frame-info trace keys, not display modes.  This backend
     // implements no trace-key contract, so it answers success with an empty key set -- the shape
