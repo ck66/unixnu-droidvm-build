@@ -226,7 +226,7 @@ extern "C" void native_legacy_sel_record(unsigned selector,uint32_t rc) {
     native_boot_sel[1]=(uint64_t)((uint32_t)native_boot_sel[1]+1u);
     if(selector<256u) {
         volatile uint64_t *bm=&native_boot_sel[2u+(selector>>6)];
-        *bm=(*bm)|(UINT64_C(1)<<(selector&63u));
+        *bm=(*bm)|((uint64_t)1<<(selector&63u));
         volatile uint64_t *ct=&native_boot_sel[6u+(selector>>3)];
         const unsigned shift=8u*(selector&7u);
         uint32_t c=(uint32_t)(((*ct)>>shift)&0xffu);
