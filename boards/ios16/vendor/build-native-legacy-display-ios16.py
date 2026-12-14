@@ -127,7 +127,11 @@ for i in range(168,338):
     # are the PARENT class's slots and are overridden here, not owned; only i>=252 is Legacy's own.
     if i==184:header+=' virtual bool isMainDisplay();\n'                             # body: reads a byte field, returns bit 0; identical to 20H392
     elif i==188:header+=' virtual IOReturn getDotPitch(uint32_t *);\n'               # body: property lookup on [this+0x13e8]; identical to 20H392
-    elif i==212:header+=' virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;\n'  # pure (abstract_slots)
+    # 20F66 selector 74 passes three arguments (index, count*, key[64]): its handler at
+    # 0xfffffff004c02c04 loads w1, x2=args->scalarOutput and x3=args->structureOutput and calls
+    # this slot.  The 21H461 header this table came from carried a fourth mask pointer that this
+    # ABI never supplies, so it is dropped here (dereferencing it would write through garbage).
+    elif i==212:header+=' virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *)=0;\n'  # pure (abstract_slots)
     # 249 is NOT getDisplayDimensions on this class: methods[249]=0x4c26844 is `sub sp,#0x10; str x0; movz w0,#7; ret`
     # (returns 7) in both 20F66 and 20H392.  The 21H461 name is dropped; the slot stays opaque and only carries the
     # owned override's signature (the driver's own getDisplayDimensions body is renamed opaque249 in the staged source).

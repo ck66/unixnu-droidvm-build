@@ -343,9 +343,15 @@ public:
         // so a wait the backend does not know about is reported as completed: the copy is synchronous.
         if(selector==6 && forwarded==kIOReturnBusy)return kIOReturnSuccess;
         if(swapSelector)return forwarded;
-        // Everything else in 0..58 that is not ours: the family answers, from its own dispatch table.
-        // Its answer is used as is (success or error); a failure falls through to the answers below and
-        // the selector keeps the family's error code instead of a fabricated success.
+        // Everything else in 0..58 that is not ours: the family answers, from its own dispatch
+        // table.  r49 read that table whole to place the selectors above 58 (built kernel
+        // 0xfffffff005dec4d8, 24 B/entry; the stride is the lookup at 0xfffffff004c013b4:
+        // "mov x10,#0x18; mul; add").  Entries 0..58 exist, then 66..69 and 72..86 -- the zero
+        // at 59..65/70/71 is a hole, not the end (r40 stopped at the first zero and called 59 the
+        // length).  74 is answered below from its own entry (scalIn=1 scalOut=1 structOut=64)
+        // because its provider method is this class's slot 212; 78/79/84 are in the switch too.
+        // Its answer is used as is (success or error); a failure falls through to the answers
+        // below and the selector keeps the family's error code instead of a fabricated success.
         IOReturn fallback=kIOReturnUnsupported;
         if(selector<=58 && selector!=8) {
             const IOReturn answer=familyMethod(selector,args,&familyStatus);
@@ -378,9 +384,72 @@ public:
         case 7:     // getId
             if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=1;
             return kIOReturnSuccess;
+        // The 20F66 client's bring-up sequence also uses the setters/queries below (all measured
+        // on the r48 guest).  Their arguments are plain words or one fixed block; this backend has
+        // no panel/gamma/device hardware behind them, so accepting a setter and returning the
+        // neutral value a GOP panel really has is the honest answer.  The family's own base
+        // bodies are unresolved hooks (they return kIOReturnUnsupported unread), which is why the
+        // compositor never got past this block:
+        case 15:    // setDebugFlags: 2 words in, previous flags out (the client's handler passes a
+                    // zero-initialised scalar-output slot for it).  No debug mode: previous = 0.
+            if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=0;
+            return kIOReturnSuccess;
+        case 22:    // setDisplayDevice: one word.  The GOP scanout is the only device; accept it.
+            return kIOReturnSuccess;
+        case 27: {  // getGammaTable: exactly three 0x101-entry 32-bit ramps = 3084 B (the 21H461
+                    // reference names 27 getGammaTable and 3084 = 3*0x101*4).  A GOP panel has no
+                    // gamma LUT, so the truthful table is the identity: each word carries two
+                    // 10-bit fields (v | v<<10) and the three ramps are the same.
+            if(!args || !args->structureOutput || args->structureOutputSize<3084)
+                return kIOReturnBadArgument;
+            uint32_t *table=static_cast<uint32_t *>(args->structureOutput);
+            for(unsigned k=0;k<0x101;++k) {
+                const uint32_t v=(uint32_t)((k*1023u)/0x100u);
+                table[k]=v|(v<<10);
+            }
+            memcpy(table+0x101,table,0x101*sizeof(uint32_t));
+            memcpy(table+0x202,table,0x101*sizeof(uint32_t));
+            return kIOReturnSuccess;
         }
-        // No case 79: 20F66's table ends at selector 58, so 79 never arrives.  Selector 8 aside, an
-        // unanswered selector is now an error instead of a success with untouched outputs.
+        case 33:    // setVideoPowerSaving: the loader owns the panel's power; nothing to change.
+            return kIOReturnSuccess;
+        case 50:    // setBrightnessCorrection: no brightness hardware in this backend.
+            return kIOReturnSuccess;
+        case 74: {  // supportedFrameInfo (20F66 table entry 74: scalIn=1, scalOut=1,
+                    // structOut=64; handler 0xfffffff004c02c04).  The client asks which optional
+                    // frame-info trace keys this display supports: the index arrives as
+                    // scalarInput[0], the count goes to scalarOutput[0] and the key block to the
+                    // 64-byte structure output.  A GOP panel has no such keys, so the answer is
+                    // success with an empty set -- and the key block is cleared, not left as the
+                    // caller's uninitialised bytes.
+            if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=0;
+            if(args && args->structureOutput && args->structureOutputSize)
+                bzero(args->structureOutput,args->structureOutputSize<64?args->structureOutputSize:64);
+            return kIOReturnSuccess;
+        }
+        case 78:    // 20F66 table entry 78 reaches provider slot 222, and 0xfffffff004c26698 is a
+                    // body that only answers kIOReturnUnsupported ("mov w0,#0x2c7; movk
+                    // w0,#0xe000,lsl #16; ret").  Apple's client tolerates that on the real 20F66
+                    // panel, so this stays Unsupported: answering it success would be a fiction.
+            return kIOReturnUnsupported;
+        case 79:    // changeFrameInfo: the client's handler passes the caller's structure output
+                    // straight through (handler 0xfffffff004c01edc reads args+0x58 into x6).  This
+                    // backend carries no frame-info state, so the changed block is empty: zero the
+                    // caller's buffer and accept -- the same answer the 21H461 port gave 79.
+            if(args && args->structureOutput && args->structureOutputSize)
+                bzero(args->structureOutput,args->structureOutputSize);
+            return kIOReturnSuccess;
+        case 84:    // 20F66 table entry 84 is a 4-byte structure input and no output (its handler
+                    // 0xfffffff004c029c8 forwards args->structureInput to provider slot 203, whose
+                    // base body is the same Unsupported stub).  It is the frame-info block's
+                    // setter; with 74 reporting an empty key set there is nothing to change, but
+                    // the client treats the setter's failure as "this display cannot be
+                    // configured".  Accept it as a no-op, like 79.
+            return kIOReturnSuccess;
+        }
+        // No case 79 mode-id table: 20F66's 79 is changeFrameInfo above, not the 21H461
+        // "GetBlock(0x40)" read (the dead path r40 documented).  Selector 8 aside, an
+        // unanswered selector is an error instead of a success with untouched outputs.
         return fallback;
     }
     // Round 48: the virtual the family calls.  It runs the unchanged body and then records the
@@ -1272,11 +1341,17 @@ out:
         if(!data || data->getLength()!=sizeof(*pitch))return kIOReturnBadArgument;
         memcpy(pitch,data->getBytesNoCopy(),sizeof(*pitch));return kIOReturnSuccess;
     }
-    // Selector 74 enumerates optional frame-info trace keys, not display
-    // modes. This backend implements no trace-key subscription contract.
-    IOReturn supportedFrameInfo(uint32_t,uint32_t *count,char *key,uint32_t *mask) override {
-        if(!count || !key || !mask)return kIOReturnBadArgument;
-        *count=0;*mask=0;bzero(key,64);return kIOReturnUnsupported;
+    // Selector 74 enumerates optional frame-info trace keys, not display modes.  This backend
+    // implements no trace-key contract, so it answers success with an empty key set -- the shape
+    // the real platform uses when it has no keys to offer.  The 20F66 client passes exactly three
+    // arguments: its handler at 0xfffffff004c02c04 loads w1=scalarInput[0] (the index),
+    // x2=args->scalarOutput (the count) and x3=args->structureOutput (key[64]) and calls provider
+    // slot 0x6a0/8 = 212.  There is no fourth (mask) argument in this ABI: dereferencing one is
+    // what made the old four-argument prototype unsafe the moment 74 was forwarded.
+    IOReturn supportedFrameInfo(uint32_t index,uint32_t *count,char *key) override {
+        (void)index;
+        if(!count || !key)return kIOReturnBadArgument;
+        *count=0;bzero(key,64);return kIOReturnSuccess;
     }
     // Any userland open (IOServiceOpen) lands here first; logging it separates "nothing looks for the
     // display" from "something looks and the client cannot be made".

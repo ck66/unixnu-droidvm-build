@@ -1,0 +1,19 @@
+r49-sel-impl: answer the 20F66 display client's bring-up selectors instead of leaving them Unsupported.
+The r48 guest measured backboardd calling 6,8,12,15,22,27,28,29,33,50,57,74,78,79,84 and stopping
+there (ring newest = 84, rc(74) = 0xe00002c7).  Reading the family's own dispatch table whole
+(built kernel 0xfffffff005dec4d8, 24 B/entry, 0xfffffff004c013b4 "mov x10,#0x18; mul; add") shows
+the table does not end at 58: entries 66..69 and 72..86 exist (the zero at 59..65/70/71 is a hole,
+which is why r40 called the length 59).  r49 therefore answers the measured bring-up block:
+74 supportedFrameInfo -> success, count 0, 64-byte key block cleared (entry 74 scalIn=1 scalOut=1
+structOut=64, handler 0xfffffff004c02c04 -> provider slot 212, which this class owns); 79
+changeFrameInfo -> success with an empty block; 84 (4-byte structure-input setter) -> success;
+15 setDebugFlags -> success, previous flags 0; 22 setDisplayDevice / 33 setVideoPowerSaving /
+50 setBrightnessCorrection -> success; 27 getGammaTable -> success with the identity ramp in the
+real 3084-byte layout (three 0x101-entry 32-bit tables, v | v<<10).  78 stays kIOReturnUnsupported:
+its provider slot 222 (0xfffffff004c26698) is a body that only returns 0xe00002c7, and so does 203
+(0xfffffff004c1cdf8); the client tolerates that on the real panel, so answering it success would be
+a fiction.  Selectors 3/4/5/6 are untouched.  root: the old four-argument supportedFrameInfo
+prototype (slot 212) never matched this ABI -- 74's handler passes only index, count* and key[64] --
+so the declaration and the override are cut to three arguments before anything forwards 74 again.
+Observation is the unchanged native_boot_sel ring/bitmap: every new answer is stamped by the same
+single record site, so rc(74/79/84) and the "seen" bits read out of the same three 64-byte windows.
