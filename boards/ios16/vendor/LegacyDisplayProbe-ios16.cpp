@@ -213,6 +213,8 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
 //   [6..37]  per-selector call count, uint8 saturating: byte(sel) of slot 6+sel/8,  sel 0..255
 //   [38..64] exact IOReturn of selector 64..90: slot 38+(sel-64) = magic<<32 | (rc & 0xFFFFFFFF)
 //   [65..72] last 8 calls as a ring: sel<<32 | (rc & 0xFFFF), at 65+(total&7)
+//   [73]     the last selector that returned anything but success: sel<<32 | full 32-bit rc
+//   [74]     selector 17 only: calls<<32 | last args->structureInputSize (0xC0C = the 3084-byte table)
 //
 // magic here is 0x554E5831 ^ nonce, the same stamp the probe arrays use, so a slot left by an earlier
 // boot fails the reader's test.  The header is (re)blessed whenever the nonce differs, which also
@@ -239,6 +241,22 @@ extern "C" void native_legacy_sel_record(unsigned selector,uint32_t rc) {
         volatile uint64_t *rl=&native_boot_sel[65u+(native_boot_sel[1]&7u)];
         *rl=((uint64_t)(selector&0xffffu)<<32)|(uint64_t)(rc&0xffffu);
     }
+    // Round 50, slot 73: the last selector that returned anything but success, with its **full** 32-bit
+    // IOReturn.  The ring keeps only the low 16 bits, which is enough to recognise 0x02C7 but not to
+    // read it as the kIOReturnUnsupported it is; this slot keeps sel<<32 | rc whole.  One store, no
+    // branch on the value, and no decision reads it.
+    if((rc&0xFFFFFFFFu)!=0u)
+        native_boot_sel[73]=((uint64_t)(selector&0xFFFFFFFFu)<<32)|(uint64_t)(rc&0xFFFFFFFFu);
+}
+// Round 50, slot 74: selector 17 (setGammaTable) is the only bring-up call whose argument is a 3084-byte
+// structure *input* and whose answer carries no output at all, so neither the bitmap, the counter nor the
+// ring can say whether the caller really sent a table or an empty block.  This stamps
+// calls<<32 | last args->structureInputSize; 0xC0C is the size 20F66's own handler demands, and it is
+// also what proves the size, because that handler answers 0xe00002c2 for any other length.
+extern "C" void native_legacy_gamma_note(unsigned size) {
+    volatile uint64_t *p=&native_boot_sel[74];
+    const uint32_t calls=(uint32_t)(*p>>32)+1u;
+    *p=((uint64_t)calls<<32)|(uint64_t)((uint32_t)size&0xFFFFFFFFu);
 }
 // Round 42, slots 15..18: the property layer.  NativeLegacyDisplay::publishDisplayModes() computes all
 // four words itself and only stores them here, so nothing in this file decides anything:

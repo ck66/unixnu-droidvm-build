@@ -1,0 +1,20 @@
+r50-sel17: answer the 20F66 display client's selector 17 (setGammaTable) -- the call the r49 guest
+stopped on -- and keep 27 consistent with whatever 17 was given.
+The r49 guest measured the whole bring-up sequence (bitmap 6,8,12,15,17,22,27,28,29,33,50,57,74,78,79,84)
+and the newest call is 17 with rc=0x2c7; 74/84/79/50/12/6/27 all answer 0, so the r49 block is in and 17
+is the one still refused.  Reading the family's dispatch table (built 0xfffffff005dec4d8, 24 B/entry)
+gives entry 17 @0xfffffff005dec670 = fn 0xfffffff004c025f0, scalIn=0, structIn=3084, scalOut=0,
+structOut=0.  Its handler 0xfffffff004c025f0 does "ldr w8,[args,#0x38]; subs x8,x8,#0xc0c; cset w8,eq"
+(0xfffffff004c0260c..14) and answers kIOReturnBadArgument 0xe00002c2 for any other length, then passes
+args->structureInput (args+0x30) to provider slot 200 ([x8,#0x640]; vtable entry 0xfffffff0071f2310 =
+0xfffffff004c1cda0), a body that only returns 0x2c7.  Because the r49 ring shows 0x2c7 and not 0x2c2,
+the caller did send the full 3084 bytes (= 3 * 0x101 * 4): 17 is the write half of 27 getGammaTable,
+which r49 already answers with the identity ramp in exactly that layout.
+r50 therefore accepts the 3084-byte table, keeps it as this panel's current ramp, and makes 27 report
+that same block back verbatim (identity only when 17 was never called); nothing else in the r49 block
+moves, and 78 stays kIOReturnUnsupported -- the r49 sequence shows 79/84/17 were still called after 78,
+so the platform tolerates it exactly as 20F66's own base body does (slot 222, 0xfffffff004c26698).
+Observation grows by two slots of the same array: native_boot_sel[73] = last non-success selector<<32 |
+full 32-bit rc (the ring keeps only the low 16), and native_boot_sel[74] = sel-17 calls<<32 | last
+structureInputSize, so a 3084-byte table can be told from an empty block after the boot.
+Selectors 3/4/5/6 are untouched.

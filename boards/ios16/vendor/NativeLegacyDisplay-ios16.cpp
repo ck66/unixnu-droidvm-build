@@ -78,6 +78,11 @@ extern "C" void native_legacy_ev(unsigned,unsigned);
 // Called once per externalMethod with the selector and the exact IOReturn the body produced. It
 // records only; it changes no decision, return value or wait (body in LegacyDisplayProbe-ios16.cpp).
 extern "C" void native_legacy_sel_record(unsigned,uint32_t);
+// Round 50: selector 17 is the *write* half of the gamma pair (3084 bytes of structure **input**, no
+// output), and the ring cannot show a size.  This stamps the last structureInputSize into native_boot_sel
+// [74] next to the call count, so a 3084-byte table and an empty block can be told apart after the boot
+// (body in LegacyDisplayProbe-ios16.cpp).  It records only.
+extern "C" void native_legacy_gamma_note(unsigned);
 // Round 42 (property layer): the four slots this file writes straight through — 15 the setProperty /
 // read-back bitmap, 16 the number of keys published, 17 the last property a *consumer* read from this
 // service, 18 DisplayAttributes' serialised length. One store each, defined in LegacyDisplayProbe.
@@ -214,6 +219,11 @@ static void (*gArmVsync)(void *)=nullptr;
 static bool (*gVsyncWanted)(void *)=nullptr;
 static void (*gAnnouncePower)(void *)=nullptr;
 static uint32_t gSelectorCalls[64];
+// Round 50: the gamma ramp the compositor last *set* (selector 17), so 17 and 27 cannot disagree.
+// 3084 B = three 0x101-entry 32-bit tables; gGammaRampSet=0 means "never set" and 27 answers the panel's
+// identity ramp instead.  A GOP panel has no LUT, so the only truthful "current table" is this one.
+static uint32_t gGammaRamp[3*0x101];
+static uint32_t gGammaRampSet;
 // A hidden instance of the family's own user client, used as a *translator*: its externalMethod knows the
 // selector table and the argument layouts (it is the code the render server was written against), and it
 // acts on our provider, so its answers come from this display.  It is created through the family's own
@@ -394,6 +404,36 @@ public:
                     // zero-initialised scalar-output slot for it).  No debug mode: previous = 0.
             if(args && args->scalarOutput && args->scalarOutputCount>=1)args->scalarOutput[0]=0;
             return kIOReturnSuccess;
+        case 17: {  // setGammaTable -- the write half of 27, and the call the r49 guest stopped on.
+                    // 20F66 table entry 17 @0xfffffff005dec670 is fn=0xfffffff004c025f0 with
+                    // scalIn=0 structIn=3084 scalOut=0 structOut=0, so it checks exactly one thing:
+                    // its handler does "ldr w8,[args,#0x38]; subs x8,x8,#0xc0c; cset w8,eq"
+                    // (0xfffffff004c0260c-14) and answers kIOReturnBadArgument (0xe00002c2) when
+                    // args->structureInputSize != 3084, else passes args->structureInput
+                    // (args+0x30) to provider slot 200 (+0x640, base body 0xfffffff004c1cda0 =
+                    // "mov w0,#0x2c7; movk w0,#0xe000,lsl #16; ret").  So the r49 ring's rc=0x2c7
+                    // *is* the proof that the caller sent the full 3084 bytes: a short block would
+                    // have read 0xe00002c2.  3084 = 3*0x101*4, the same three ramps 27 returns.
+                    // There is no output to fill; the honest answer is to accept the table, keep it
+                    // as this panel's current ramp, and let 27 report it back verbatim.
+            native_legacy_gamma_note(args?(unsigned)args->structureInputSize:0u);
+            if(!args || !args->structureInput || args->structureInputSize<4u)
+                return kIOReturnBadArgument;
+            const uint32_t bytes=(uint32_t)(args->structureInputSize<3084u?args->structureInputSize:(IOByteCount)3084u);
+            if(!gGammaRampSet) {
+                // First set: start from the identity ramp so a partial block still describes a full
+                // table rather than zeros (0 is a black ramp, not "unset").
+                for(unsigned k=0;k<0x101;++k) {
+                    const uint32_t v=(uint32_t)((k*1023u)/0x100u);
+                    gGammaRamp[k]=v|(v<<10);
+                }
+                memcpy(gGammaRamp+0x101,gGammaRamp,0x101*sizeof(uint32_t));
+                memcpy(gGammaRamp+0x202,gGammaRamp,0x101*sizeof(uint32_t));
+                gGammaRampSet=1;
+            }
+            memcpy(gGammaRamp,args->structureInput,bytes);
+            return kIOReturnSuccess;
+        }
         case 22:    // setDisplayDevice: one word.  The GOP scanout is the only device; accept it.
             return kIOReturnSuccess;
         case 27: {  // getGammaTable: exactly three 0x101-entry 32-bit ramps = 3084 B (the 21H461
@@ -402,6 +442,12 @@ public:
                     // 10-bit fields (v | v<<10) and the three ramps are the same.
             if(!args || !args->structureOutput || args->structureOutputSize<3084)
                 return kIOReturnBadArgument;
+            if(gGammaRampSet) {
+                // Round 50: 17 already handed us a table, so this is the current one -- the same
+                // 3084 bytes the compositor wrote, not a second opinion about it.
+                memcpy(args->structureOutput,gGammaRamp,sizeof(gGammaRamp));
+                return kIOReturnSuccess;
+            }
             uint32_t *table=static_cast<uint32_t *>(args->structureOutput);
             for(unsigned k=0;k<0x101;++k) {
                 const uint32_t v=(uint32_t)((k*1023u)/0x100u);
