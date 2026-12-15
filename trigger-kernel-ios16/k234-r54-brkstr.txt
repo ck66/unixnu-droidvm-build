@@ -1,0 +1,57 @@
+r54-brkstr: round 53 pinned SpringBoard (pid 243) dying 16x on EXC_BREAKPOINT (code 1,
+EXC_ARM_BREAKPOINT, SIGTRAP) at PC/LR 0x1_A78B9B10 with ESR 0.  r54 reads the text the
+registers point at, using the kernel's own copyin() at the same first-hit capture point.
+
+Capture point: droidvm_r54_brkstr(thread, magic) is called from droidvm_r53_ux_capture()
+on the same first target hit, right after r53_latch() and before slot[34]'s latch bit is
+published (so bit0=1 still means every r53/r54 slot is complete).  It is safe to copyin
+there: handle_ux_exception() runs synchronously on the faulting thread (ux_handler_port
+is an in-kernel kobject port, so ipc_kmsg_send() drops the port lock and calls
+ipc_kobject_server() -> catch_mach_exception_raise() -> handle_ux_exception() in the
+sender's context); exception_deliver() holds nothing locked and sleh_synchronous() has
+re-enabled interrupts from the EL0 SPSR before handle_breakpoint().  So current_thread()
+== thread and its user pmap is active.  Hard guard: the copy runs only when
+current_thread() == thread and a 64-bit saved state exists (else outcome 6).
+
+New slots (all in native_boot_r52[96], base PA 0x889304B0 unchanged, slot PA = base +
+slot*8, same (0x554E5831 ^ nonce) << 32 | payload32 packing; r52/r53 slots untouched):
+  [63..64] x0 lo/hi   [65..66] x1   [67..68] x2   [69..70] x3   [71..72] x8
+  [73..80] string window, 4 bytes per slot little-endian (73 = bytes 0..3)
+  [81] outcome: 1 captured, 2 no plausible pointer, 3 copyin failed only, 4 copyin ok
+       but non-text, 5 copyin ok but zero-length (first byte NUL), 6 skipped (context)
+  [82] hit register: 0/1/2 = x0/x1/x2, 0xFF = none
+  [83] errno of the last failing copyin (0 = none failed / all copies succeeded)
+  [84] per-candidate status, 3 bits each (bits 2:0 x0, 5:3 x1, 8:6 x2):
+       0 = not attempted (range/TBI pre-check failed, or skipped after an earlier hit)
+       1 = copyin failed (errno in [83])   2 = copyin ok, first byte NUL (0 length)
+       3 = copyin ok, not printable text   4 = copyin ok, text (accepted)
+  [85] bytes copied (n = 1..32; 0 on failure); text length = bytes before the first NUL
+       in [73..80], or n when no NUL is present
+  [86] r54 marker 0x52340001 (written last = publish)
+  [87..94] x4 lo/hi, x5, x6, x7 (optional fourth block, not needed for the string)
+  [95] reserved 0
+
+x0, then x1, then x2 is tried as a user C-string pointer: pre-check 0x10000..0x1_FFFFFFFF
+after clearing a possible TBI tag byte (top 0xFF byte), copyin() of at most 32 bytes
+(clamped to the 4 KiB page end), then a printable-text test (no control bytes; at least
+half of the bytes before NUL are 0x20..0x7E; \t \n \r and 0x80..0xFF allowed).  The first
+candidate that reads as text wins; its window is packed into [73..80].
+
+Slots 63..86 are exactly 192 bytes = three 64-byte reads:
+  A 0x889306A8 (slots 63..70)  x0..x3
+  B 0x889306E8 (slots 71..78)  x8, string bytes 0..23
+  C 0x88930728 (slots 79..86)  string bytes 24..31, outcome, hit, errno, candstat,
+                               bytes-copied, r54 marker
+  D 0x88930768 (slots 87..94)  optional: x4..x7
+Plus the nonce at 0x889066B0 (8 B) as in r53.
+
+Trigger reader should first check [86] == 0x52340001 (with the magic) and then [81]:
+outcome 1 => [73..80] is the assertion / error text (up to [85] bytes); outcome 2/3/4/5
+=> look at [63..72] (x0..x3, x8) to classify the pointer values (main binary 0x1_00..
+0x1_04?, shared cache 0x1_8.., stack 0x16..), [84] per-candidate status and [83] errno.
+
+Kernel side only: ux_exception.c (one call site + one guarded helper block, stores only;
+no change to r53 slot semantics, the r52/r53 display layer, tools, ADT, seed, trustcache
+or TOML -- panic-scale stays 4000, no wdt=-1).  Both hunks rewrite an anchor line so the
+build script's second patch-loop pass cannot re-apply this patch at ""/-C1/-C0 (same
+trick as r53); the added block is also #ifndef-guarded.

@@ -1,0 +1,257 @@
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index f05da00..d9e463e 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -291,8 +291,15 @@ droidvm_r53_ux_capture(proc_t p, thread_t thread, int exception, mach_exception_
+ 		return;
+ 	}
+ 	flags = r53_latch(p, thread, magic, exception, (uint64_t)code, (uint64_t)subcode,
+-	    ux_signal, 1u);
+-	r53_boot_put(magic, 34u, flags);
++	    ux_signal, 1u); /* r54: brk string capture runs below, before the latch bit lands */
++#ifndef DROIDVM_NATIVE_BOOT_R54_CALL
++#define DROIDVM_NATIVE_BOOT_R54_CALL 1
++	{
++		extern void droidvm_r54_brkstr(thread_t, uint32_t);
++		droidvm_r54_brkstr(thread, magic);
++	}
++#endif /* DROIDVM_NATIVE_BOOT_R54_CALL */
++	r53_boot_put(magic, 34u, flags); /* r54: latch bit is published after the r54 slots */
+ }
+ 
+ void
+@@ -345,7 +352,233 @@ droidvm_r53_exit_rv(proc_t p, int rv)
+ 	}
+ 	r53_boot_put(magic, 60u, n);
+ }
+-#endif /* DROIDVM_NATIVE_BOOT_R53 */
++#endif /* DROIDVM_NATIVE_BOOT_R53 */ /* r54: brk string capture below */
++
++/*
++ * DroidVM round 54: "why did SpringBoard brk" -- read the text the registers point at.
++ *
++ * The r53 latch lands the faulting arm_saved_state64 (ELR/FAR/ESR/LR/SP/FP/CPSR) once
++ * per boot.  This block runs from droidvm_r53_ux_capture() on that same first hit,
++ * after r53_latch() and before slot[34]'s latch bit is published, and:
++ *   1. copies x0..x3, x8 (slots 63..72) and x4..x7 (slots 87..94) from the same saved
++ *      state, lo/hi pairs;
++ *   2. tries x0, then x1, then x2 as a user-space C-string pointer: a range pre-check
++ *      (0x10000..0x1_FFFFFFFF after clearing a possible TBI tag byte), then the
++ *      kernel's own copyin() of at most 32 bytes (clamped to the 4 KiB page end) and a
++ *      printable-text test.  The first candidate that reads as text wins;
++ *   3. packs that 32-byte window 4 bytes per slot into slots 73..80 (the same
++ *      (magic << 32) | payload32 convention as every other slot).
++ *
++ * Why copyin() is safe at this point: handle_ux_exception() is reached synchronously
++ * from exception_triage() -> exception_deliver() -> mach_exception_raise() on the
++ * faulting thread itself.  ux_handler_port is an in-kernel kobject port (kernel IPC
++ * space), so ipc_kmsg_send() drops the port lock and calls ipc_kobject_server() ->
++ * catch_mach_exception_raise() -> handle_ux_exception() in the sender's context.
++ * exception_deliver()'s contract is "nothing locked and no resources held", and
++ * sleh_synchronous() has already restored interrupt enable from the EL0 SPSR before
++ * handle_breakpoint() runs.  current_thread() is therefore the faulting thread and its
++ * user pmap is the active one: copyin() (copy_validate + _bcopyin under a
++ * COPYIO_RECOVER_RANGE fixup; a non-resident page is faulted through thread->map, a bad
++ * address returns EFAULT) behaves exactly as it does in any syscall.  As a hard guard
++ * the copy is skipped (outcome 6) unless current_thread() == thread and a 64-bit saved
++ * state exists, so a copy is never made against a foreign map.
++ *
++ * Layout (native_boot_r52[96], base PA 0x889304B0 unchanged; slot PA = base + slot*8):
++ *   [63..64] x0 lo/hi   [65..66] x1   [67..68] x2   [69..70] x3   [71..72] x8
++ *   [73..80] string window, 4 bytes per slot little-endian (73 = bytes 0..3)
++ *   [81] outcome: 1 captured, 2 no plausible pointer, 3 copyin failed only,
++ *        4 copyin ok but non-text, 5 copyin ok but zero-length, 6 skipped (context)
++ *   [82] hit register: 0/1/2 = x0/x1/x2, 0xFF = none
++ *   [83] errno of the last failing copyin (0 = none failed / all copies succeeded)
++ *   [84] per-candidate status, 3 bits each: bits 2:0 x0, 5:3 x1, 8:6 x2:
++ *        0 = not attempted (range/TBI pre-check failed, or skipped after an earlier hit)
++ *        1 = copyin failed (errno in [83])      2 = copyin ok, first byte NUL (0 length)
++ *        3 = copyin ok, not printable text      4 = copyin ok, text (accepted)
++ *   [85] bytes copied (n = 1..32; 0 on failure); text length = bytes before the first
++ *        NUL in [73..80], or n when no NUL is present
++ *   [86] r54 marker 0x52340001 (written last = publish)
++ *   [87..94] x4 lo/hi, x5, x6, x7 (optional block, not needed for the string)
++ *   [95] reserved 0
++ * Slots 63..86 are exactly 192 bytes = three 64-byte reads.
++ *
++ * Stores only; the r53 slots and the first-hit latch behaviour are unchanged.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_R54
++#define DROIDVM_NATIVE_BOOT_R54 1
++#include <libkern/copyio.h>
++
++#define R54_BOOT_MARKER  0x52340001u
++#define R54_STR_MAX      32u
++
++/* Clear a possible arm64e TBI tag byte; 0 = not a plausible user pointer. */
++static uint64_t
++r54_user_ptr(uint64_t raw)
++{
++	uint64_t a = raw & ~0xFF00000000000000ULL;
++
++	if (a >= 0x10000ULL && a <= 0x1FFFFFFFFULL) {
++		return a;
++	}
++	return 0;
++}
++
++/* 1 when b[0..k) reads as text (k = bytes before NUL, or n); *k_out = k. */
++static int
++r54_text_ok(const uint8_t *b, uint32_t n, uint32_t *k_out)
++{
++	uint32_t i, k = n, good = 0;
++
++	for (i = 0; i < n; i++) {
++		if (b[i] == 0) {
++			k = i;
++			break;
++		}
++	}
++	*k_out = k;
++	if (k == 0) {
++		return 0;
++	}
++	for (i = 0; i < k; i++) {
++		uint8_t c = b[i];
++
++		if (c >= 0x20 && c <= 0x7E) {
++			good++;
++		} else if (c == '\t' || c == '\n' || c == '\r' || c >= 0x80) {
++			/* allowed (whitespace / UTF-8), not counted as ASCII printable */
++		} else {
++			return 0;
++		}
++	}
++	return (good * 2u >= k) ? 1 : 0;
++}
++
++void
++droidvm_r54_brkstr(thread_t thread, uint32_t magic)
++{
++	arm_saved_state_t   *ss = NULL;
++	arm_saved_state64_t *ss64 = NULL;
++	uint64_t             regs[9];   /* x0..x3, x8, then x4..x7 */
++	uint8_t              buf[R54_STR_MAX];
++	uint32_t             s, i, k;
++	uint32_t             outcome = 6u;
++	uint32_t             hit = 0xFFu;
++	uint32_t             ncopy = 0u;
++	uint32_t             lasterr = 0u;
++	uint32_t             stat3 = 0u;
++	uint32_t             best = 0u;
++	uint32_t             candstat[3];
++
++	/* Deterministic zero-fill of 63..85 and 87..95; [86] is written last. */
++	for (s = 63u; s <= 85u; s++) {
++		r53_boot_put(magic, s, 0u);
++	}
++	for (s = 87u; s <= 95u; s++) {
++		r53_boot_put(magic, s, 0u);
++	}
++	for (i = 0; i < 9u; i++) {
++		regs[i] = 0u;
++	}
++	for (i = 0; i < 3u; i++) {
++		candstat[i] = 0u;
++	}
++
++	if (thread != NULL) {
++		ss = get_user_regs(thread);
++	}
++	if (ss != NULL && is_saved_state64(ss)) {
++		ss64 = saved_state64(ss);
++	}
++	if (ss64 != NULL) {
++		regs[0] = ss64->x[0];
++		regs[1] = ss64->x[1];
++		regs[2] = ss64->x[2];
++		regs[3] = ss64->x[3];
++		regs[4] = ss64->x[8];
++		regs[5] = ss64->x[4];
++		regs[6] = ss64->x[5];
++		regs[7] = ss64->x[6];
++		regs[8] = ss64->x[7];
++		for (i = 0; i < 5u; i++) {              /* x0..x3, x8 -> [63..72] */
++			r53_boot_put(magic, 63u + i * 2u, (uint32_t)regs[i]);
++			r53_boot_put(magic, 64u + i * 2u, (uint32_t)(regs[i] >> 32));
++		}
++		for (i = 0; i < 4u; i++) {              /* x4..x7 -> [87..94] */
++			r53_boot_put(magic, 87u + i * 2u, (uint32_t)regs[5u + i]);
++			r53_boot_put(magic, 88u + i * 2u, (uint32_t)(regs[5u + i] >> 32));
++		}
++		if (current_thread() == thread) {       /* only ever copy from our own map */
++			for (i = 0; i < 3u; i++) {      /* x0, x1, x2 as string pointers */
++				uint64_t addr = r54_user_ptr(regs[i]);
++				uint32_t n;
++				int err;
++
++				if (addr == 0u) {
++					candstat[i] = 0u;
++					continue;
++				}
++				n = R54_STR_MAX;
++				if ((addr & 0xFFFULL) + (uint64_t)n > 0x1000ULL) {
++					n = (uint32_t)(0x1000ULL - (addr & 0xFFFULL));
++				}
++				for (k = 0u; k < R54_STR_MAX; k++) {
++					buf[k] = 0u;
++				}
++				err = copyin(addr, buf, (size_t)n);
++				if (err != 0) {
++					candstat[i] = 1u;
++					lasterr = (uint32_t)err;
++					continue;
++				}
++				if (buf[0] == 0u) {
++					candstat[i] = 2u;
++					continue;
++				}
++				if (r54_text_ok(buf, n, &k) == 0u) {
++					candstat[i] = 3u;
++					continue;
++				}
++				candstat[i] = 4u;
++				hit = i;
++				ncopy = n;
++				for (s = 0u; s < 8u; s++) {     /* 32-byte window -> [73..80] */
++					uint32_t word = 0u;
++
++					for (k = 0u; k < 4u; k++) {
++						if (s * 4u + k < n) {
++							word |= (uint32_t)buf[s * 4u + k] << (k * 8u);
++						}
++					}
++					r53_boot_put(magic, 73u + s, word);
++				}
++				break;
++			}
++			for (i = 0; i < 3u; i++) {
++				stat3 |= (candstat[i] & 7u) << (i * 3u);
++				if (candstat[i] > best) {
++					best = candstat[i];
++				}
++			}
++			if (best == 4u) {
++				outcome = 1u;
++			} else if (best == 3u) {
++				outcome = 4u;
++			} else if (best == 2u) {
++				outcome = 5u;
++			} else if (best == 1u) {
++				outcome = 3u;
++			} else {
++				outcome = 2u;
++			}
++		}
++	}
++	r53_boot_put(magic, 81u, outcome);
++	r53_boot_put(magic, 82u, hit);
++	r53_boot_put(magic, 83u, lasterr);
++	r53_boot_put(magic, 84u, stat3);
++	r53_boot_put(magic, 85u, ncopy);
++	r53_boot_put(magic, 86u, R54_BOOT_MARKER);      /* last: publish */
++}
++#endif /* DROIDVM_NATIVE_BOOT_R54 */
+ 
+ /*
+  * Sends the corresponding UNIX signal to a thread that has triggered a Mach exception.
