@@ -21,3 +21,9 @@ bit2 set if the signal did not pass through the ux handler.
 Kernel side only: three new blocks (kern_exit.c call, kern_sig.c call, ux_exception.c capture);
 stores only, no branch/return/wait-order changes.  Display layer, tools, ADT, seed, trustcache
 and TOML untouched (panic-scale=4000, no wdt=-1).
+
+attempt 2: the build script runs its patch loop once per build pass, so every block this
+patch adds is wrapped in its own #ifndef guard (R53_INC / R53 / R53_CALL / R53_SIG /
+R53_EXIT): a second textual application is preprocessed away.  attempt 1 failed in the
+final pass with "redefinition of 'r53_boot_magic'" because the helper block was appended
+a second time (kernel.log:157782).

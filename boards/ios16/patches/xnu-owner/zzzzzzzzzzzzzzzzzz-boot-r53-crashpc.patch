@@ -17,38 +17,44 @@ index dca8e56..9305f4b 100644
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
 diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
-index ae4a5f3..350a421 100644
+index ae4a5f3..dd78df6 100644
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c
-@@ -3055,6 +3055,10 @@ postsig_locked(int signum)
+@@ -3055,6 +3055,13 @@ postsig_locked(int signum)
  	proc_signalstart(p, 1);
  
  	ut = current_uthread();
++#ifndef DROIDVM_NATIVE_BOOT_R53_SIG
++#define DROIDVM_NATIVE_BOOT_R53_SIG 1
 +	{
 +		extern void droidvm_r53_signal_fallback(proc_t, int, uint64_t);
 +		droidvm_r53_signal_fallback(p, signum, (uint64_t)ut->uu_code);
 +	}
++#endif /* DROIDVM_NATIVE_BOOT_R53_SIG */
  	mask = sigmask(signum);
  	ut->uu_siglist &= ~mask;
  	catcher = SIGACTION(p, signum);
 diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
-index 1780c2a..a483d60 100644
+index 1780c2a..5f20b94 100644
 --- a/bsd/uxkern/ux_exception.c
 +++ b/bsd/uxkern/ux_exception.c
-@@ -45,6 +45,12 @@
+@@ -45,6 +45,15 @@
  
  #include <sys/ux_exception.h>
  
 +/* DroidVM round 53: arm_saved_state access for the backboardd crash capture. */
++#ifndef DROIDVM_NATIVE_BOOT_R53_INC
++#define DROIDVM_NATIVE_BOOT_R53_INC 1
 +#include <kern/thread.h>
 +#include <mach/arm/thread_status.h>
 +
 +extern struct arm_saved_state *get_user_regs(thread_t);
++#endif /* DROIDVM_NATIVE_BOOT_R53_INC */
 +
  /*
   * Translate Mach exceptions to UNIX signals.
   *
-@@ -107,6 +113,204 @@ ux_exception(int                        exception,
+@@ -107,6 +116,206 @@ ux_exception(int                        exception,
  	return 0;
  }
  
@@ -82,6 +88,7 @@ index 1780c2a..a483d60 100644
 + *   [61] first backboardd exit rv of this boot
 + * Stores only; both callers keep their original control flow and return values.
 + */
++#ifndef DROIDVM_NATIVE_BOOT_R53
 +#define DROIDVM_NATIVE_BOOT_R53 1
 +#define R53_BOOT_MAGIC_BASE 0x554E5831u
 +#define R53_BOOT_MARKER     0x52330001u
@@ -249,19 +256,23 @@ index 1780c2a..a483d60 100644
 +	}
 +	r53_boot_put(magic, 60u, n);
 +}
++#endif /* DROIDVM_NATIVE_BOOT_R53 */
 +
  /*
   * Sends the corresponding UNIX signal to a thread that has triggered a Mach exception.
   */
-@@ -172,6 +376,12 @@ handle_ux_exception(thread_t                    thread,
+@@ -172,6 +381,15 @@ handle_ux_exception(thread_t                    thread,
  		}
  	}
  
++#ifndef DROIDVM_NATIVE_BOOT_R53_CALL
++#define DROIDVM_NATIVE_BOOT_R53_CALL 1
 +	{
 +		extern void droidvm_r53_ux_capture(proc_t, thread_t, int,
 +		    mach_exception_code_t, mach_exception_subcode_t, int);
 +		droidvm_r53_ux_capture(p, thread, exception, code, subcode, ux_signal);
 +	}
++#endif /* DROIDVM_NATIVE_BOOT_R53_CALL */
 +
  	/* Send signal to thread */
  	if (ux_signal != 0) {
