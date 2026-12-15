@@ -1,0 +1,23 @@
+r52-why-no-frame: after backboardd's bring-up sequence ends (newest selector 17, total=19, 3/4/5 never
+seen), answer whether backboardd / SpringBoard are alive, whether the display layer is still armed,
+and whether the 60 Hz vsync tick runs.
+
+New sixth probe array native_boot_r52[96] (768 B, __DATA,__bss, defined by a new kernel patch in
+bsd/kern/kern_exit.c).  Same stamping as every probe array: high 32 bits = 0x554E5831 ^ nonce
+(nonce = low 32 of native_boot_probe[0]), low 32 bits = payload; [0] = 0x52320001.
+
+  * Kernel side (proc_prepareexit, once per exiting process): [11] exit bitmap bits0..3 | matched
+    exits << 16 for backboardd / SpringBoard / runningboardd / WindowServer, [12] per-name exit
+    counts (one byte each), [13] last matched exit (rv & 0xFFFF) | ((nameIdx+1) << 16), [14] its pid.
+  * Display side (LegacyDisplayProbe-ios16.cpp, one writer native_legacy_r52_note): [0] marker,
+    [1] newUserClient attempts, [2] successes, [3] clientClose calls, [4] last clientClose IOReturn,
+    [5] client free, [6] client stop, [7] display stop, [8] display free, [9] live clients,
+    [10] last newUserClient pid, [15] start_result |
+    probe_match << 16, [16] kick_calls, [17] frame_count, [18] swap_validation_calls,
+    [19] vsync tick count, [20] arm count, [21] sent, [22] idle, [23] started, [24] vsyncHz,
+    [25] last notify target pid (registerNotificationPort), [26] registerNotificationPort calls,
+    [27] ticks that saw vsyncWanted()==true, [28] arm caller bitmap (startVsync/kickSwapQueue/sel9),
+    [29] validation result | kick_gate[5] << 8 | kick_stage << 16, [31] last validation reason.
+
+No decision, return value or wait changes anywhere; the only new code paths are the two probe
+blocks and the note() calls at existing event sites.

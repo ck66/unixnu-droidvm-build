@@ -219,6 +219,8 @@ extern "C" void native_legacy_ev(unsigned tag,unsigned info) {
 // magic here is 0x554E5831 ^ nonce, the same stamp the probe arrays use, so a slot left by an earlier
 // boot fails the reader's test.  The header is (re)blessed whenever the nonce differs, which also
 // clears nothing else: the reader must read [1..72] only after [0] matches.
+// Round 52: the sixth array's writer (defined after the vsync counters below, which its snapshot reads).
+extern "C" void native_legacy_r52_note(unsigned kind,uint32_t value);
 volatile uint64_t native_boot_sel[80];
 extern "C" void native_legacy_sel_record(unsigned selector,uint32_t rc) {
     const uint64_t magic=((uint64_t)0x554E5831u)^(uint32_t)native_boot_probe[0];
@@ -247,6 +249,8 @@ extern "C" void native_legacy_sel_record(unsigned selector,uint32_t rc) {
     // branch on the value, and no decision reads it.
     if((rc&0xFFFFFFFFu)!=0u)
         native_boot_sel[73]=((uint64_t)(selector&0xFFFFFFFFu)<<32)|(uint64_t)(rc&0xFFFFFFFFu);
+    // Round 52: refresh the sixth array's snapshot slots on every externalMethod (kind 8 adds no counter).
+    native_legacy_r52_note(8u,selector);
 }
 // Round 50, slot 74: selector 17 (setGammaTable) is the only bring-up call whose argument is a 3084-byte
 // structure *input* and whose answer carries no output at all, so neither the bitmap, the counter nor the
@@ -424,6 +428,75 @@ static volatile unsigned vsyncHz;
 void native_legacy_vsync_observed(unsigned event,unsigned hz) {
     if(event<6)vsyncEvents[event]=vsyncEvents[event]+1;
     vsyncHz=hz;
+}
+// Round 52: the sixth array (native_boot_r52, 96 volatile uint64_t, __DATA,__bss, defined by the
+// kernel next to the exit probe in bsd/kern/kern_exit.c).  It answers "why is no frame committed":
+// is the display client still alive, is the display layer still armed, does the 60 Hz tick run, and
+// did backboardd / SpringBoard / runningboardd / WindowServer exit.  Same stamping as the other
+// arrays: high 32 bits = 0x554E5831 ^ nonce (nonce = low 32 bits of native_boot_probe[0]), low 32
+// bits = payload, so a slot left over from an earlier boot fails the magic test.
+//   [0]  marker 0x52320001 (any r52 write stamps it)   [1] newUserClient attempts
+//   [2]  newUserClient successes                       [3] clientClose (IOServiceClose) calls
+//   [4]  last clientClose IOReturn (full 32 bits)      [5] NativeLegacyClient::free calls
+//   [6]  NativeLegacyClient::stop calls                [7] NativeLegacyDisplay::stop calls
+//   [8]  NativeLegacyDisplay::free calls               [9] live clients (success - close, floor 0)
+//   [10] last newUserClient pid
+//   [11] exit bitmap bits0..3 | matched exits << 16  (0 backboardd, 1 SpringBoard, 2 runningboardd,
+//        3 WindowServer) -- written by the kernel block in proc_prepareexit()
+//   [12] exit counts per name, byte0..byte3 in that order (kernel)
+//   [13] last matched exit: (rv & 0xFFFF) | ((nameIdx+1) << 16) (kernel)
+//   [14] last matched exit pid (kernel)
+//   [15] native_legacy_start_result | (native_legacy_probe_match << 16)
+//   [16] native_legacy_kick_calls        [17] native_legacy_frame_count
+//   [18] native_legacy_swap_validation_calls
+//   [19] vsync tick count (native_legacy_ev_count[17])
+//   [20] vsync arm successes (vsyncEvents[0])   [21] sent (vsyncEvents[1])
+//   [22] idle (vsyncEvents[2])   [23] started (vsyncEvents[4])   [24] vsyncHz
+//   [25] pid of the client that last called registerNotificationPort (0 = none)
+//   [26] registerNotificationPort calls
+//   [27] ticks that read vsyncWanted()==true (expect 0: vsyncTick clears vsyncArmed first)
+//   [28] arm caller bitmap: bit0 startVsync, bit1 kickSwapQueue, bit2 client selector 9
+//   [29] swap_validation_result | kick_gate[5] << 8 | kick_stage << 16
+//   [30] reserved   [31] last swap_validation_reason
+extern "C" volatile uint64_t native_boot_r52[96];
+static inline uint32_t r52magic(void){return 0x554E5831u^(uint32_t)native_boot_probe[0];}
+static inline uint32_t r52get(unsigned slot){
+    volatile uint64_t *p=&native_boot_r52[slot];
+    return (uint32_t)(*p>>32)==r52magic()?(uint32_t)(*p):0u;
+}
+static inline void r52put(unsigned slot,uint32_t payload){
+    native_boot_r52[slot]=((uint64_t)r52magic()<<32)|(uint64_t)payload;
+}
+extern "C" void native_legacy_r52_note(unsigned kind,uint32_t value) {
+    r52put(0,0x52320001u);
+    r52put(15,(native_legacy_start_result?1u:0u)|(native_legacy_probe_match?0x10000u:0u));
+    r52put(16,native_legacy_kick_calls);
+    r52put(17,native_legacy_frame_count);
+    r52put(18,native_legacy_swap_validation_calls);
+    r52put(19,native_legacy_ev_count[17]);
+    r52put(20,(uint32_t)vsyncEvents[0]);
+    r52put(21,(uint32_t)vsyncEvents[1]);
+    r52put(22,(uint32_t)vsyncEvents[2]);
+    r52put(23,(uint32_t)vsyncEvents[4]);
+    r52put(24,(uint32_t)vsyncHz);
+    r52put(29,(native_legacy_swap_validation_result?1u:0u)|((native_legacy_kick_gate[5]&1u)<<8)|
+        ((native_legacy_kick_stage&0xFFu)<<16));
+    r52put(31,native_legacy_swap_validation_reason);
+    switch(kind){
+    case 1: r52put(1,r52get(1)+1u);break;                                  /* newUserClient attempt */
+    case 2: r52put(2,r52get(2)+1u);r52put(9,r52get(9)+1u);r52put(10,value);break; /* newUserClient success */
+    case 3: {uint32_t alive=r52get(9);r52put(3,r52get(3)+1u);r52put(4,value);
+             r52put(9,alive?alive-1u:0u);break;}                           /* clientClose(rc) */
+    case 4: r52put(6,r52get(6)+1u);break;                                  /* client stop */
+    case 5: r52put(5,r52get(5)+1u);break;                                  /* client free */
+    case 6: r52put(7,r52get(7)+1u);break;                                  /* display stop */
+    case 7: r52put(8,r52get(8)+1u);break;                                  /* display free */
+    case 10: case 11: case 12:                                             /* armVsync success, reason=kind-10 */
+        r52put(28,r52get(28)|(1u<<(kind-10u)));break;
+    case 13: r52put(26,r52get(26)+1u);r52put(25,value);break;              /* registerNotificationPort(pid) */
+    case 14: r52put(27,r52get(27)+1u);break;                               /* tick saw wanted==true */
+    default: break;                                                        /* 8/9: snapshot only */
+    }
 }
 extern "C" unsigned native_legacy_prepare_report(char *out,unsigned cap) {
     return snprintf(out,cap,"prepare calls=%u failures=%u retried=%u max_attempts=%u waited_ms=%llu vsync hz=%u sent=%llu arms=%llu idle=%llu late=%llu start=%llu refresh=%llu",
@@ -615,6 +688,7 @@ static IOReturn wrappedRegister(IOUserClient *client,mach_port_t port,UInt32 typ
     ClientStat *stat=statFor(client);
     IOReturn status=stat?reinterpret_cast<RegisterFn>(stat->original_register)(client,port,type,refCon):kIOReturnNotAttached;
     if(stat && stat->regs<kRegEvents){auto &e=stat->reg[stat->regs++];e.type=type;e.port=(uint64_t)(uintptr_t)port;e.ref=refCon;e.status=(uint32_t)status;}
+    native_legacy_r52_note(13u,stat?(uint32_t)stat->pid:0u);
     return status;
 }
 static void interpose(IOUserClient *client,int pid) {

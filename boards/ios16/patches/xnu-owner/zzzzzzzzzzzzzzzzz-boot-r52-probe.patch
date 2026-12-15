@@ -1,0 +1,110 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1832,6 +1832,45 @@ proc_handle_critical_exit(proc_t p, int rv)
+ 	}
+ }
+ 
++/*
++ * DroidVM round 52: "why is no frame committed" -- the process side.  A sixth probe array,
++ * native_boot_r52 (96 x uint64_t, __DATA,__bss), shared by this kernel block and the display
++ * code (LegacyDisplayProbe-ios16.cpp / NativeLegacyDisplay-ios16.cpp).  Every slot carries
++ * 0x554E5831 ^ nonce in its high 32 bits (nonce = low 32 bits of native_boot_probe[0]) and a
++ * 32-bit payload in its low half, so a value left in __bss by an earlier boot fails the magic
++ * test.  Layout (both writers follow it; the display-side writer also refreshes [15..24,29,31]):
++ *
++ *   [0]  marker 0x52320001, stamped by any writer        [1] newUserClient attempts
++ *   [2]  newUserClient successes                        [3] clientClose (IOServiceClose) calls
++ *   [4]  last clientClose IOReturn                      [5] NativeLegacyClient::free calls
++ *   [6]  NativeLegacyClient::stop calls                 [7] NativeLegacyDisplay::stop calls
++ *   [8]  NativeLegacyDisplay::free calls                [9] live clients (success - close)
++ *   [10] last newUserClient pid
++ *   [11] THIS BLOCK: exit bitmap bits0..3 | matched exits << 16.  bit0 backboardd,
++ *        bit1 SpringBoard, bit2 runningboardd, bit3 WindowServer.
++ *   [12] THIS BLOCK: per-name exit counts, byte0..byte3 in the same bit order (saturating 0xFF)
++ *   [13] THIS BLOCK: last matched exit: (rv & 0xFFFF) | ((nameIdx + 1) << 16)
++ *   [14] THIS BLOCK: last matched exit pid
++ *   [15] native_legacy_start_result | probe_match << 16  [16] kick_calls  [17] frame_count
++ *   [18] swap_validation_calls  [19] vsync tick count    [20] vsync arm count  [21] vsync sent
++ *   [22] vsync idle  [23] vsync started  [24] vsyncHz
++ *   [25] pid of the client that last called registerNotificationPort (0 = none)
++ *   [26] registerNotificationPort calls  [27] ticks that saw vsyncWanted()==true
++ *   [28] arm caller bitmap (bit0 startVsync, bit1 kickSwapQueue, bit2 selector 9)
++ *   [29] swap_validation_result | kick_gate[5] << 8 | kick_stage << 16
++ *   [30] reserved  [31] last swap_validation_reason
++ *
++ * Written once per exiting process at the top of proc_prepareexit() (called exactly once per
++ * exit from exit_with_reason(), and from proc_exit() for a single-threaded thread_terminate).
++ * Names are compared against p->p_comm.  Stores only -- no branch, return value or ordering of
++ * the exit path changes.  The #ifndef guard makes a second textual application preprocess away.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_R52
++#define DROIDVM_NATIVE_BOOT_R52 1
++__asm__(".globl _native_boot_r52");
++__asm__(".zerofill __DATA, __bss, _native_boot_r52, 768, 3");
++#endif
++
+ void
+ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ {
+@@ -1845,6 +1884,61 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	int kr = 0;
+ 	int create_corpse = FALSE;
+ 
++#ifndef DROIDVM_NATIVE_BOOT_R52_EXIT
++#define DROIDVM_NATIVE_BOOT_R52_EXIT 1
++	{
++		extern volatile uint64_t native_boot_r52[96];
++		extern volatile uint64_t native_boot_probe[32];
++		static const char *const r52_names[4] = {
++			"backboardd", "SpringBoard", "runningboardd", "WindowServer"
++		};
++		uint32_t r52_magic = 0x554E5831u ^ (uint32_t)native_boot_probe[0];
++		uint32_t r52_idx = 4u;
++		uint32_t r52_i;
++		uint64_t r52_slot;
++		uint32_t r52_bitmap, r52_hits, r52_counts, r52_byte, r52_shift;
++
++		native_boot_r52[0] = ((uint64_t)r52_magic << 32) | 0x52320001u;
++		for (r52_i = 0; r52_i < 4u; r52_i++) {
++			if (strcmp(p->p_comm, r52_names[r52_i]) == 0) {
++				r52_idx = r52_i;
++				break;
++			}
++		}
++		if (r52_idx < 4u) {
++			r52_slot = native_boot_r52[11];
++			if ((uint32_t)(r52_slot >> 32) == r52_magic) {
++				r52_bitmap = (uint32_t)r52_slot & 0xFFFFu;
++				r52_hits = (uint32_t)((r52_slot >> 16) & 0xFFFFu);
++			} else {
++				r52_bitmap = 0u;
++				r52_hits = 0u;
++			}
++			r52_bitmap |= (uint32_t)1u << r52_idx;
++			r52_hits++;
++			native_boot_r52[11] = ((uint64_t)r52_magic << 32) |
++			    ((uint64_t)(r52_hits & 0xFFFFu) << 16) | (uint64_t)(r52_bitmap & 0xFFFFu);
++
++			r52_slot = native_boot_r52[12];
++			r52_counts = ((uint32_t)(r52_slot >> 32) == r52_magic) ?
++			    (uint32_t)r52_slot : 0u;
++			r52_shift = 8u * r52_idx;
++			r52_byte = (r52_counts >> r52_shift) & 0xFFu;
++			if (r52_byte < 0xFFu) {
++				r52_byte++;
++			}
++			r52_counts = (r52_counts & ~(0xFFu << r52_shift)) | (r52_byte << r52_shift);
++			native_boot_r52[12] = ((uint64_t)r52_magic << 32) | r52_counts;
++
++			native_boot_r52[13] = ((uint64_t)r52_magic << 32) |
++			    (uint64_t)((uint32_t)rv & 0xFFFFu) |
++			    ((uint64_t)((r52_idx + 1u) & 0xFFu) << 16);
++			native_boot_r52[14] = ((uint64_t)r52_magic << 32) |
++			    (uint64_t)(uint32_t)proc_getpid(p);
++		}
++	}
++#endif
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}

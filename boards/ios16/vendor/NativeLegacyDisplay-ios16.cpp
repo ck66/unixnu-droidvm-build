@@ -70,6 +70,11 @@ extern "C" void native_legacy_surface_rejected(uint64_t,uint64_t,uint32_t,uint32
 extern "C" {extern volatile uint32_t native_legacy_kick_calls,native_legacy_kick_stage;}
 extern "C" {extern volatile uint64_t native_legacy_kick_surface;}
 extern "C" {extern volatile uint32_t native_legacy_kick_gate[6];}
+// Round 52: the sixth probe array (native_boot_r52, defined by the kernel in bsd/kern/kern_exit.c).
+// One writer, native_legacy_r52_note(kind,value), lives in LegacyDisplayProbe-ios16.cpp; this file
+// only reports the client / display / vsync events it sees. Stores only, no decision changes.
+extern "C" void native_legacy_r52_note(unsigned,uint32_t);
+extern "C" {extern volatile int native_legacy_client_pid;}
 // Event ring shared with LegacyDisplayProbe: tags 1/2 selector 5 enter/leave, 3/4 kick enter/leave,
 // 5/6/7 a kick reached its request and validation, 8 finishTransfer, 9/10/11/12 retirement stages,
 // 13/14 verifySwap, 15/16 the family translator call, 17 the frame tick.
@@ -285,13 +290,15 @@ public:
     }
     void stop(IOService *provider) override {
         IOLog("ios16: cli: stop\n");
+        native_legacy_r52_note(4u,0u);
         IOUserClient::stop(provider);
         IOLog("ios16: cli: stop done\n");
     }
-    void free() override {IOLog("ios16: cli: free\n");IOUserClient::free();}
+    void free() override {IOLog("ios16: cli: free\n");native_legacy_r52_note(5u,0u);IOUserClient::free();}
     IOReturn clientClose() override {
         IOLog("ios16: cli: clientClose\n");
         IOReturn status=IOUserClient::clientClose();
+        native_legacy_r52_note(3u,(uint32_t)status);
         IOLog("ios16: cli: clientClose -> %#x\n",(unsigned)status);
         return status;
     }
@@ -687,20 +694,24 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     bool vsyncWanted() const {return vsyncArmed;}
     // Selector 72's registration of a vsync client ends in kickSwapQueue (slot 290), which arms the tick; the tick stops by itself once
     // the last client is removed.
-    void armVsync() {
+    void armVsync(unsigned reason=0) {
         // No vsync client is required: the tick is also what moves the swap queue (see vsyncTick).
         if(!vsyncTimer || vsyncArmed)return;
         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
         vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+        // Round 52: count the arm and remember which caller did it (0 startVsync, 1 kickSwapQueue, 2 selector 9).
+        if(reason<3u)native_legacy_r52_note(10u+reason,0u);
     }
     static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
     void vsyncTick() {
         native_legacy_ev(17,0);
+        native_legacy_r52_note(9u,0u);   // Round 52: tick counter snapshot (also refreshes every snapshot slot)
         vsyncArmed=false;
         if(!vsyncTimer)return;
         const bool wanted=vsyncWanted();
         const uint64_t now=mach_absolute_time();
         if(wanted) {
+            native_legacy_r52_note(14u,0u);   // Round 52: a tick actually saw vsyncWanted()==true
             native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
             native_legacy_vsync_observed(1,vsyncHz);
         } else {
@@ -746,7 +757,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
 public:
     // For the client: a registration it forwarded to the translator only queues the client; the tick has
     // to be armed separately, and this is the gate-safe way to ask.
-    static void armVsyncThunk(void *display) {static_cast<NativeLegacyDisplay *>(display)->armVsync();}
+    static void armVsyncThunk(void *display) {static_cast<NativeLegacyDisplay *>(display)->armVsync(2u);}
     static bool vsyncWantedThunk(void *display) {return static_cast<NativeLegacyDisplay *>(display)->vsyncWanted();}
     // requestPowerChange was answered with a bare success before; the state has to be announced by the
     // display, or the render server keeps waiting for a panel that never reports itself as lit.
@@ -760,9 +771,10 @@ public:
         };
         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
     }
-    void free() override {IOLog("ios16: drv: free\n");stopVsync();gActivityService=nullptr;if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
+    void free() override {IOLog("ios16: drv: free\n");native_legacy_r52_note(7u,0u);stopVsync();gActivityService=nullptr;if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
     void stop(IOService *provider) override {
         IOLog("ios16: drv: stop enter provider=%p\n",(void *)provider);
+        native_legacy_r52_note(6u,0u);
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
         directToBoot();latchRequest=nullptr;pendingSlot=-1;
@@ -1042,7 +1054,7 @@ out:
     void kickSwapQueue() override {
         native_legacy_ev(3,0);
         native_legacy_kick_calls=native_legacy_kick_calls+1;
-        armVsync();
+        armVsync(1u);
         if(kicking){rekick=true;native_legacy_ev(4,0);return;}
         kicking=true;
         do {
@@ -1445,6 +1457,7 @@ out:
     IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {
         IOLog("ios16: drv: newUserClient type=%u enter\n",(unsigned)type);
         native_legacy_client_enter(task,type);
+        native_legacy_r52_note(1u,(uint32_t)type);
         if(!client)return kIOReturnBadArgument;
         // Our own client only.  Handing out the family's IOMobileFramebufferUserClient is what froze the
         // kernel in run139/run140/run143: the first client that closes (MobileGestaltHelper's) reaches
@@ -1461,6 +1474,7 @@ out:
         *client=base;
         IOLog("ios16: drv: newUserClient -> 0 client=%p\n",(void *)handler);
         native_legacy_client_observed(kIOReturnSuccess,base);
+        native_legacy_r52_note(2u,(uint32_t)native_legacy_client_pid);
         return kIOReturnSuccess;
     }
     // iOS 16 board: the 21H461 installer wrote the field offsets (+5808/+5812) of a larger object; the 20F66 class
