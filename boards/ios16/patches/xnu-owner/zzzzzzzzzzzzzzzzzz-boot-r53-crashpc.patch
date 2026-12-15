@@ -40,7 +40,7 @@ index ae4a5f3..d2ee1d7 100644
  	ut->uu_siglist &= ~mask;
  	catcher = SIGACTION(p, signum);
 diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
-index 1780c2a..ecd58a4 100644
+index 1780c2a..f05da00 100644
 --- a/bsd/uxkern/ux_exception.c
 +++ b/bsd/uxkern/ux_exception.c
 @@ -43,7 +43,15 @@
@@ -49,7 +49,7 @@ index 1780c2a..ecd58a4 100644
  
 -#include <sys/ux_exception.h>
 +#include <sys/ux_exception.h> /* r53: arm_saved_state capture */
-+/* DroidVM round 53: arm_saved_state access for the backboardd crash capture. */
++/* DroidVM round 53: arm_saved_state access for the rv=5 crash capture. */
 +#ifndef DROIDVM_NATIVE_BOOT_R53_INC
 +#define DROIDVM_NATIVE_BOOT_R53_INC 1
 +#include <kern/thread.h>
@@ -60,12 +60,12 @@ index 1780c2a..ecd58a4 100644
  
  /*
   * Translate Mach exceptions to UNIX signals.
-@@ -107,8 +115,209 @@ ux_exception(int                        exception,
+@@ -107,8 +115,241 @@ ux_exception(int                        exception,
  	return 0;
  }
  
 +/*
-+ * DroidVM round 53: "why does backboardd die with rv=5" -- the crash capture.
++ * DroidVM round 53: "why does the process die with rv=5" -- the crash capture.
 + *
 + * proc_prepareexit() records rv (a wait status: W_EXITCODE(0, SIGTRAP) == 5), which
 + * says SIGTRAP but not where.  handle_ux_exception() is the Mach-exception -> BSD
@@ -74,15 +74,15 @@ index 1780c2a..ecd58a4 100644
 + * FAR, ESR, LR, SP, FP and CPSR saved by SPILL_REGISTERS at exception entry.
 + * droidvm_r53_latch() copies them into the unused tail (slots 32..63) of round 52's
 + * native_boot_r52[96] array -- same nonce/magic, base address unchanged -- once, on
-+ * the first backboardd hit.  droidvm_r53_exit_rv() keeps the last four backboardd
++ * the first target hit (SpringBoard or backboardd) droidvm_r53_exit_rv() keeps the last four target
 + * exit wait statuses; droidvm_r53_signal_fallback() is the last-resort copy for a
 + * SIGTRAP that reaches postsig_locked() without passing through the ux handler.
 + *
 + * Layout (slot = (0x554E5831 ^ nonce) << 32 | payload, all in native_boot_r52):
-+ *   [32] r53 marker 0x52330001                     [33] backboardd ux hits (all types)
++ *   [32] r53 marker 0x52330001                     [33] target ux hits (all types)
 + *   [34] latch flags (bit0 latched, bit1 ux path, bit2 postsig fallback, bit3 saved
 + *        state present, bit4 64-bit state, bit5 pc!=0, bit6 esr!=0, bit7 far!=0,
-+ *        bit8 ux_signal==SIGTRAP)
++ *        bit8 ux_signal==SIGTRAP, bit9 target=backboardd, bit10 target=SpringBoard)
 + *   [35] exc_type (0xFFFFFFFF = postsig fallback: type unknown)
 + *   [36..37] code[0] low/high (handle_ux_exception's code)   [38..39] subcode low/high
 + *   [40] ux_signal                                        [41] ESR (raw, EC in bits 31:26)
@@ -90,8 +90,16 @@ index 1780c2a..ecd58a4 100644
 + *   [46..47] lr (x30) low/high                           [48..49] sp low/high
 + *   [50] cpsr                                             [51..52] fp (x29) low/high
 + *   [53] pid                                              [54..55] thread_id low/high
-+ *   [56..59] last 4 backboardd exit rv (56 = newest)      [60] backboardd exit count
-+ *   [61] first backboardd exit rv of this boot
++ *   [56..59] last 4 targeted exits: (rv & 0xFFFF) | (nameIdx << 16), 56 = newest
++ *   [60] targeted exit count           [61] first targeted exit, same packing
++ *   [62] latch target nameIdx (0 = backboardd, 1 = SpringBoard)
++ *
++ * Round 52's slot [13] = 0x00020005 and [11] = 0x00150002: name index 1 (bit 1,
++ * idx+1 = 2) is SpringBoard in r52's own order {backboardd, SpringBoard,
++ * runningboardd, WindowServer}; r52's decode52.py prints that as SpringBoard.
++ * Both names are therefore match targets here (SpringBoard is the observed dying
++ * process; backboardd is kept because the round 53 request named it).
++ *
 + * Stores only; both callers keep their original control flow and return values.
 + */
 +#ifndef DROIDVM_NATIVE_BOOT_R53
@@ -121,6 +129,22 @@ index 1780c2a..ecd58a4 100644
 +	return ((uint32_t)(slotv >> 32) == magic) ? (uint32_t)slotv : 0u;
 +}
 +
++/* r52 name order: 0 = backboardd, 1 = SpringBoard (the process r52 saw exit 21x). */
++static int
++r53_name_idx(proc_t p)
++{
++	if (p == NULL) {
++		return -1;
++	}
++	if (strcmp(p->p_comm, "SpringBoard") == 0) {
++		return 1;
++	}
++	if (strcmp(p->p_comm, "backboardd") == 0) {
++		return 0;
++	}
++	return -1;
++}
++
 +static uint32_t
 +r53_latch(proc_t p, thread_t thread, uint32_t magic, int exception, uint64_t code,
 +    uint64_t subcode, int sig, uint32_t kind)
@@ -129,7 +153,12 @@ index 1780c2a..ecd58a4 100644
 +	arm_saved_state64_t *ss64 = NULL;
 +	uint32_t             flags = 1u | ((kind & 3u) << 1);
 +	uint64_t             tid = 0;
++	int                  idx = r53_name_idx(p);
 +
++	if (idx >= 0) {
++		flags |= 1u << (9u + (uint32_t)idx);
++	}
++	r53_boot_put(magic, 62u, (uint32_t)(idx & 0xFF));
 +	if (p != NULL) {
 +		r53_boot_put(magic, 53u, (uint32_t)p->p_pid);
 +	}
@@ -196,7 +225,7 @@ index 1780c2a..ecd58a4 100644
 +{
 +	uint32_t magic, hits, flags;
 +
-+	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++	if (r53_name_idx(p) < 0) {
 +		return;
 +	}
 +	magic = r53_boot_magic();
@@ -223,7 +252,7 @@ index 1780c2a..ecd58a4 100644
 +	if (signum != SIGTRAP) {
 +		return;
 +	}
-+	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++	if (r53_name_idx(p) < 0) {
 +		return;
 +	}
 +	magic = r53_boot_magic();
@@ -239,23 +268,26 @@ index 1780c2a..ecd58a4 100644
 +void
 +droidvm_r53_exit_rv(proc_t p, int rv)
 +{
-+	uint32_t magic, r0, r1, r2, n;
++	uint32_t magic, r0, r1, r2, n, packed;
++	int      ni;
 +
-+	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++	ni = r53_name_idx(p);
++	if (ni < 0) {
 +		return;
 +	}
 +	magic = r53_boot_magic();
 +	r53_boot_put(magic, 32u, R53_BOOT_MARKER);
++	packed = ((uint32_t)rv & 0xFFFFu) | ((uint32_t)ni << 16);
 +	r0 = r53_boot_get(magic, 56u);
 +	r1 = r53_boot_get(magic, 57u);
 +	r2 = r53_boot_get(magic, 58u);
 +	r53_boot_put(magic, 59u, r2);
 +	r53_boot_put(magic, 58u, r1);
 +	r53_boot_put(magic, 57u, r0);
-+	r53_boot_put(magic, 56u, (uint32_t)rv & 0xFFFFu);
++	r53_boot_put(magic, 56u, packed);
 +	n = r53_boot_get(magic, 60u);
 +	if (n == 0u) {
-+		r53_boot_put(magic, 61u, (uint32_t)rv & 0xFFFFu);
++		r53_boot_put(magic, 61u, packed);
 +	}
 +	if (n != 0xFFFFFFFFu) {
 +		n++;
@@ -270,7 +302,7 @@ index 1780c2a..ecd58a4 100644
   */
  kern_return_t
  handle_ux_exception(thread_t                    thread,
-@@ -172,7 +381,16 @@ handle_ux_exception(thread_t                    thread,
+@@ -172,7 +413,16 @@ handle_ux_exception(thread_t                    thread,
  		}
  	}
  

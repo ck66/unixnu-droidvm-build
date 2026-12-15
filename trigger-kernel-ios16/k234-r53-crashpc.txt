@@ -34,3 +34,12 @@ attempt 3: attempt 2 built, but the second patch pass re-applied this patch with
 tail-called with uninitialised ut and never ran at the real site (postprocess dis53.py
 caught it).  Every hunk now rewrites its anchor line (appends an r53 comment), so the
 second pass fails at ""/-C1/-C0 and is SKIPped; pass 1 is unchanged.
+
+attempt 4 (target correction): r52's own encoding puts bit0/idx0 = backboardd and
+bit1/idx1 = SpringBoard (names = {backboardd, SpringBoard, runningboardd, WindowServer};
+slot [13] high = r52_idx + 1; decode52.py maps 2 -> SpringBoard).  The observed
+[11]=0x00150002, [12]=0x00001500, [13]=0x00020005 therefore mean SpringBoard (pid 372)
+exited 21x with rv=5, not backboardd.  Both names are now match targets; flags bits
+bit9=backboardd / bit10=SpringBoard, [62]=latched nameIdx (0/1); exit ring slots
+[56..59]/[61] pack (rv & 0xFFFF) | (nameIdx << 16), [60] counts both.  Read slots
+[32..63] as a single r53 block.
