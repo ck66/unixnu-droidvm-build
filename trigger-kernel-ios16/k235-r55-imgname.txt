@@ -1,0 +1,39 @@
+r55-imgname: round 54 was confirmed on device: SpringBoard brk at PC 0x1_E2D89B10 (ESR EC=0x3C
+BRK_AARCH64), x0=0x2_80739A81, x8=0x2_245DB000; r54 outcome=3/candstat=8 because its
+0x1_FFFFFFFF pre-check never tried x0 or x8.  r55 drops that pre-check and names the image.
+
+A. copyin candidates (slots 63..86 of native_boot_r52[96], base PA 0x889304B0 unchanged):
+   x0, x1, x2, x3, x8 are each copyin()ed directly (only the TBI top byte is cleared);
+   an invalid pointer just returns EFAULT.  candstat [84] is now 5 x 3 bits
+   (bits 2:0 x0, 5:3 x1, 8:6 x2, 11:9 x3, 14:12 x8; 0 not attempted / 1 copyin failed /
+   2 zero-length / 3 non-text / 4 TEXT hit); hit [82] is the real register number
+   (0,1,2,3,8; 0xFF none); outcome [81], errno [83], ncopy [85], marker [86]=0x52340001
+   keep their r54 meaning (r54 marker still written last in droidvm_r54_brkstr).
+
+B. dyld image naming at the same first-hit brk point, in a new array native_boot_r55[32]
+   (same (0x554E5831 ^ nonce) << 32 | payload32 packing; slot PA = PA(native_boot_r55)
+   + slot*8; PA from the kernel symbol table):
+   [0..1] all_image_info_addr lo/hi (task->all_image_info_addr, task.h:381, task+0x3f8,
+          read via task_get_all_image_info_addr(current_task()))
+   [2..3] all_image_info_size (0, not read here)   [4] version   [5] infoArrayCount
+   [6..7] infoArray ptr lo/hi
+   [8] walk status: 0 skipped (context / no 64-bit state)  1 addr==0
+       2 addr hi32 not 1/2  3 copyin(dyld_all_image_infos) failed  4 no usable image
+       entries  5 no image covers PC  6 SUCCESS
+   [9] PC - imageLoadAddress (low 32)   [10] selected infoArray index   [11] entries scanned
+   [12..19] basename 32 B (4 B per slot LE, zero padded)
+   [20..21] selected imageLoadAddress lo/hi   [22] Mach-O magic 0xFEEDFACF
+   [23..24] __TEXT vmsize lo/hi            [26] last copyin errno
+   [27] entries with loadAddress <= PC kept (<=5)  [28] images validated (<=5)
+   [29] r55 entry counter (1 on the first hit; later ux hits only bump this)
+   [25] r55 marker 0x52350001 (written last = publish);  [30..31] reserved 0
+   Walk: copyin 0x40 B dyld_all_image_infos (version/infoArrayCount/infoArray at
+   +0x00/+0x04/+0x08 per osfmk/kdp/kdp_dyld.h:105-108), scan min(count,4096) 24-byte
+   dyld_image_info entries (kdp_dyld.h:55-59), keep the 5 largest imageLoadAddress <= PC,
+   validate each (largest first) by Mach-O header magic + __TEXT LC_SEGMENT_64 vmsize,
+   require (PC - base) < vmsize; basename from imageFilePath (page-clamped copyin).
+
+Kernel side only: ux_exception.c (r55 block + call sites + widened candidate loop).
+r53/r54 slot semantics untouched; tools, ADT, seed, trustcache, TOML (panic-scale=4000,
+no wdt=-1) untouched.  Both new hunks rewrite an anchor line so the second patch-loop
+pass cannot re-apply this patch at ""/-C1/-C0; the added blocks are #ifndef-guarded.

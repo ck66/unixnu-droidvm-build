@@ -1,0 +1,557 @@
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index d9e463e..714d678 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -287,7 +287,14 @@ droidvm_r53_ux_capture(proc_t p, thread_t thread, int exception, mach_exception_
+ 	}
+ 	r53_boot_put(magic, 33u, hits);
+ 	flags = r53_boot_get(magic, 34u);
+-	if (flags & 1u) {
++	if (flags & 1u) { /* r55: later hits only bump the r55 entry counter */
++#ifndef DROIDVM_NATIVE_BOOT_R55_LATE
++#define DROIDVM_NATIVE_BOOT_R55_LATE 1
++		{
++			extern void droidvm_r55_imgs(thread_t, uint32_t);
++			droidvm_r55_imgs(thread, magic);
++		}
++#endif /* DROIDVM_NATIVE_BOOT_R55_LATE */
+ 		return;
+ 	}
+ 	flags = r53_latch(p, thread, magic, exception, (uint64_t)code, (uint64_t)subcode,
+@@ -362,10 +369,11 @@ droidvm_r53_exit_rv(proc_t p, int rv)
+  * after r53_latch() and before slot[34]'s latch bit is published, and:
+  *   1. copies x0..x3, x8 (slots 63..72) and x4..x7 (slots 87..94) from the same saved
+  *      state, lo/hi pairs;
+- *   2. tries x0, then x1, then x2 as a user-space C-string pointer: a range pre-check
+- *      (0x10000..0x1_FFFFFFFF after clearing a possible TBI tag byte), then the
+- *      kernel's own copyin() of at most 32 bytes (clamped to the 4 KiB page end) and a
+- *      printable-text test.  The first candidate that reads as text wins;
++ *   2. tries x0, x1, x2, x3, then x8 as a user-space C-string pointer (r55: the old
++ *      0x1_FFFFFFFF upper pre-check is gone, so any register value is handed to the
++ *      kernel's own copyin(); bad or non-user addresses just return EFAULT), at most
++ *      32 bytes per candidate (clamped to the 4 KiB page end), then a printable-text
++ *      test.  The first candidate that reads as text wins;
+  *   3. packs that 32-byte window 4 bytes per slot into slots 73..80 (the same
+  *      (magic << 32) | payload32 convention as every other slot).
+  *
+@@ -388,10 +396,11 @@ droidvm_r53_exit_rv(proc_t p, int rv)
+  *   [73..80] string window, 4 bytes per slot little-endian (73 = bytes 0..3)
+  *   [81] outcome: 1 captured, 2 no plausible pointer, 3 copyin failed only,
+  *        4 copyin ok but non-text, 5 copyin ok but zero-length, 6 skipped (context)
+- *   [82] hit register: 0/1/2 = x0/x1/x2, 0xFF = none
++ *   [82] hit register: 0/1/2/3/8 = x0/x1/x2/x3/x8, 0xFF = none
+  *   [83] errno of the last failing copyin (0 = none failed / all copies succeeded)
+- *   [84] per-candidate status, 3 bits each: bits 2:0 x0, 5:3 x1, 8:6 x2:
+- *        0 = not attempted (range/TBI pre-check failed, or skipped after an earlier hit)
++ *   [84] per-candidate status, 3 bits each: bits 2:0 x0, 5:3 x1, 8:6 x2,
++ *        11:9 x3, 14:12 x8:
++ *        0 = not attempted (skipped after an earlier hit)
+  *        1 = copyin failed (errno in [83])      2 = copyin ok, first byte NUL (0 length)
+  *        3 = copyin ok, not printable text      4 = copyin ok, text (accepted)
+  *   [85] bytes copied (n = 1..32; 0 on failure); text length = bytes before the first
+@@ -410,16 +419,11 @@ droidvm_r53_exit_rv(proc_t p, int rv)
+ #define R54_BOOT_MARKER  0x52340001u
+ #define R54_STR_MAX      32u
+ 
+-/* Clear a possible arm64e TBI tag byte; 0 = not a plausible user pointer. */
++/* Clear a possible arm64e TBI tag byte.  r55: no range gate; copyin() validates. */
+ static uint64_t
+ r54_user_ptr(uint64_t raw)
+ {
+-	uint64_t a = raw & ~0xFF00000000000000ULL;
+-
+-	if (a >= 0x10000ULL && a <= 0x1FFFFFFFFULL) {
+-		return a;
+-	}
+-	return 0;
++	return raw & ~0xFF00000000000000ULL;
+ }
+ 
+ /* 1 when b[0..k) reads as text (k = bytes before NUL, or n); *k_out = k. */
+@@ -466,7 +470,7 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 	uint32_t             lasterr = 0u;
+ 	uint32_t             stat3 = 0u;
+ 	uint32_t             best = 0u;
+-	uint32_t             candstat[3];
++	uint32_t             candstat[5];
+ 
+ 	/* Deterministic zero-fill of 63..85 and 87..95; [86] is written last. */
+ 	for (s = 63u; s <= 85u; s++) {
+@@ -478,7 +482,7 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 	for (i = 0; i < 9u; i++) {
+ 		regs[i] = 0u;
+ 	}
+-	for (i = 0; i < 3u; i++) {
++	for (i = 0; i < 5u; i++) {
+ 		candstat[i] = 0u;
+ 	}
+ 
+@@ -507,15 +511,11 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 			r53_boot_put(magic, 88u + i * 2u, (uint32_t)(regs[5u + i] >> 32));
+ 		}
+ 		if (current_thread() == thread) {       /* only ever copy from our own map */
+-			for (i = 0; i < 3u; i++) {      /* x0, x1, x2 as string pointers */
++			for (i = 0; i < 5u; i++) {      /* x0, x1, x2, x3, x8 as string pointers */
+ 				uint64_t addr = r54_user_ptr(regs[i]);
+ 				uint32_t n;
+ 				int err;
+ 
+-				if (addr == 0u) {
+-					candstat[i] = 0u;
+-					continue;
+-				}
+ 				n = R54_STR_MAX;
+ 				if ((addr & 0xFFFULL) + (uint64_t)n > 0x1000ULL) {
+ 					n = (uint32_t)(0x1000ULL - (addr & 0xFFFULL));
+@@ -538,7 +538,7 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 					continue;
+ 				}
+ 				candstat[i] = 4u;
+-				hit = i;
++				hit = (i == 4u) ? 8u : i;       /* register number: 0,1,2,3 or 8 */
+ 				ncopy = n;
+ 				for (s = 0u; s < 8u; s++) {     /* 32-byte window -> [73..80] */
+ 					uint32_t word = 0u;
+@@ -552,7 +552,7 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 				}
+ 				break;
+ 			}
+-			for (i = 0; i < 3u; i++) {
++			for (i = 0; i < 5u; i++) {
+ 				stat3 |= (candstat[i] & 7u) << (i * 3u);
+ 				if (candstat[i] > best) {
+ 					best = candstat[i];
+@@ -577,8 +577,432 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 	r53_boot_put(magic, 84u, stat3);
+ 	r53_boot_put(magic, 85u, ncopy);
+ 	r53_boot_put(magic, 86u, R54_BOOT_MARKER);      /* last: publish */
++#ifndef DROIDVM_NATIVE_BOOT_R55_CALL
++#define DROIDVM_NATIVE_BOOT_R55_CALL 1
++	{
++		extern void droidvm_r55_imgs(thread_t, uint32_t);
++		droidvm_r55_imgs(thread, magic);
++	}
++#endif /* DROIDVM_NATIVE_BOOT_R55_CALL */
++}
++#endif /* DROIDVM_NATIVE_BOOT_R54 */ /* r55: dyld image naming below */
++
++/*
++ * DroidVM round 55: name the image that holds the faulting PC.
++ *
++ * Runs at the same first-hit brk capture point as r54 (called at the end of
++ * droidvm_r54_brkstr(), i.e. from droidvm_r53_ux_capture() on the faulting thread with
++ * its map active), right after the r54 marker [86] is published; slots 63..86 are not
++ * touched.  Later ux hits call the same function from the already-latched early return
++ * of droidvm_r53_ux_capture(), where it only bumps the entry counter [29].
++ *
++ * dyld info source (XNU 8796.101.5):
++ *   osfmk/kern/task.h:381  mach_vm_address_t all_image_info_addr  (task+0x3f8; proven by
++ *       _task_get_all_image_info_addr: ldr x0,[x0,#0x3f8]; ret)
++ *   osfmk/kern/task.h:382  mach_vm_size_t    all_image_info_size  (task+0x400; proven by
++ *       _task_set_dyld_info: str x21,[x0,#0x3f8]; str x20,[x0,#0x400]; ldr [x0,#0x400])
++ *   bsd context has no MACH_KERNEL_PRIVATE (bsd/conf/Makefile.template:41), so struct
++ *   task is opaque; read the address through task_get_all_image_info_addr(current_task()).
++ *   osfmk/kdp/kdp_dyld.h:105-108  user64_dyld_all_image_infos: version +0x00,
++ *       infoArrayCount +0x04, infoArray +0x08 (0x40 bytes copied in total)
++ *   osfmk/kdp/kdp_dyld.h:55-59    user64_dyld_image_info (24 B): imageLoadAddress +0x00,
++ *       imageFilePath +0x08, imageFileModDate +0x10
++ *
++ * Walk: copyin 0x40 B at all_image_info_addr -> scan min(infoArrayCount, 4096) entries
++ * of 24 B each -> keep the five largest imageLoadAddress <= PC -> for each (largest
++ * first, at most 4 fallbacks) copyin the Mach-O header at that base, require magic
++ * 0xFEEDFACF and a __TEXT LC_SEGMENT_64 (cmd 0x19), require (PC - base) < vmsize ->
++ * first match wins; copyin its imageFilePath (page-clamped, up to 128 B) and keep the
++ * last '/'-separated component (32 B, zero padded).
++ *
++ * New array (separate from native_boot_r52[96]; same magic = 0x554E5831 ^ nonce):
++ *   volatile uint64_t native_boot_r55[32];  slot s at PA(native_boot_r55) + s*8
++ *   [0..1]   all_image_info_addr lo/hi      [2..3]  all_image_info_size (0, not read)
++ *   [4]      version                        [5]      infoArrayCount (raw)
++ *   [6..7]   infoArray pointer lo/hi
++ *   [8]      walk status:
++ *              0 skipped (no 64-bit saved state / current_thread() != thread)
++ *              1 all_image_info_addr == 0
++ *              2 all_image_info_addr hi32 not 1 and not 2 (not 0x1_../0x2_..)
++ *              3 copyin of dyld_all_image_infos header failed (errno in [26])
++ *              4 header read, but no usable image entries (count 0 / infoArray 0 /
++ *                every entry copyin failed)
++ *              5 entries scanned, no image passed the header+__TEXT vmsize check
++ *              6 SUCCESS: image contains PC (basename/offset valid)
++ *   [9]      PC - imageLoadAddress, low 32 bits (0 unless status 6)
++ *   [10]     selected entry index in infoArray (0xFFFFFFFF none)
++ *   [11]     entries scanned (0..4096)
++ *   [12..19] basename 32 B: slot 12+k = bytes 4k..4k+3 little-endian, zero padded
++ *   [20..21] selected imageLoadAddress lo/hi
++ *   [22]     Mach-O header magic (0xFEEDFACF on success)
++ *   [23..24] __TEXT segment vmsize lo/hi
++ *   [26]     last copyin errno inside the walk (0 = none)
++ *   [27]     entries with loadAddress <= PC kept in the top-5 table (0..5)
++ *   [28]     images whose header + __TEXT vmsize were validated (0..5)
++ *   [29]     r55 entry counter (1 on the first hit, +1 on every later ux hit)
++ *   [30..31] reserved 0
++ *   [25]     r55 marker 0x52350001 (written last = publish)
++ *
++ * Stores only; no r52/r53/r54 slot semantics change.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_R55
++#define DROIDVM_NATIVE_BOOT_R55 1
++#include <kern/task.h>
++
++#define R55_BOOT_MARKER  0x52350001u
++#define R55_IMG_MAX      4096u
++#define R55_TOP_N        5u
++#define R55_PATH_MAX     128u
++#define R55_NAME_MAX     32u
++
++struct r55_all_infos {
++	uint32_t version;               /* +0x00 */
++	uint32_t infoArrayCount;        /* +0x04 */
++	uint64_t infoArray;             /* +0x08 */
++	uint64_t notification;          /* +0x10 */
++	uint64_t detached_and_pad;      /* +0x18: two dyld_bools + padding */
++	uint64_t dyldImageLoadAddress;  /* +0x20 */
++	uint64_t jitInfo;               /* +0x28 */
++	uint64_t dyldVersion;           /* +0x30 */
++	uint64_t errorMessage;          /* +0x38 */
++};
++
++struct r55_image_info {
++	uint64_t imageLoadAddress;      /* +0x00 */
++	uint64_t imageFilePath;         /* +0x08 */
++	uint64_t imageFileModDate;      /* +0x10 */
++};
++
++volatile uint64_t native_boot_r55[32];
++
++static void
++r55_boot_put(uint32_t magic, uint32_t slot, uint32_t value)
++{
++	native_boot_r55[slot] = ((uint64_t)magic << 32) | (uint64_t)value;
++}
++
++static uint32_t
++r55_boot_get(uint32_t magic, uint32_t slot)
++{
++	uint64_t slotv = native_boot_r55[slot];
++
++	return ((uint32_t)(slotv >> 32) == magic) ? (uint32_t)slotv : 0u;
++}
++
++static uint32_t
++r55_le32(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
++	       ((uint32_t)p[3] << 24);
++}
++
++static uint64_t
++r55_le64(const uint8_t *p)
++{
++	return (uint64_t)r55_le32(p) | ((uint64_t)r55_le32(p + 4) << 32);
++}
++
++/*
++ * copyin a user C string up to cap bytes, clamped to each 4 KiB page.
++ * Returns the length before the NUL (0..cap) or -(errno) on copyin failure.
++ */
++static int
++r55_read_cstr(uint64_t ua, char *dst, uint32_t cap)
++{
++	uint32_t off = 0u;
++
++	while (off < cap) {
++		uint32_t n = cap - off;
++		uint32_t room = 0x1000u - (uint32_t)((ua + off) & 0xFFFu);
++		uint32_t i;
++		int err;
++
++		if (n > room) {
++			n = room;
++		}
++		err = copyin((user_addr_t)(ua + off), dst + off, (size_t)n);
++		if (err != 0) {
++			return -err;
++		}
++		for (i = 0u; i < n; i++) {
++			if (dst[off + i] == '\0') {
++				return (int)(off + i);
++			}
++		}
++		off += n;
++	}
++	return (int)cap;
++}
++
++/*
++ * Verify the Mach-O at base (magic 0xFEEDFACF) and return the vmsize of its __TEXT
++ * LC_SEGMENT_64 (cmd 0x19).  Returns 0 on success, -1 otherwise.
++ */
++static int
++r55_image_text_vmsize(uint64_t base, uint32_t *magic_out, uint64_t *vmsize_out)
++{
++	uint8_t  hdr[32];
++	uint8_t  lc[72];
++	uint32_t magic, ncmds, i;
++	uint64_t off;
++
++	if (copyin((user_addr_t)base, hdr, (size_t)32) != 0) {
++		return -1;
++	}
++	magic = r55_le32(hdr);
++	if (magic != 0xFEEDFACFu) {
++		return -1;
++	}
++	ncmds = r55_le32(hdr + 16);
++	if (ncmds > 64u) {
++		ncmds = 64u;
++	}
++	off = 32u;
++	for (i = 0u; i < ncmds; i++) {
++		uint32_t cmd, cmdsize;
++
++		if (off > 0x10000u) {
++			return -1;
++		}
++		if (copyin((user_addr_t)(base + off), lc, (size_t)8) != 0) {
++			return -1;
++		}
++		cmd = r55_le32(lc);
++		cmdsize = r55_le32(lc + 4);
++		if (cmdsize < 8u || (cmdsize & 3u) != 0u) {
++			return -1;
++		}
++		if (cmd == 0x19u) {             /* LC_SEGMENT_64 */
++			if (cmdsize < 72u) {
++				return -1;
++			}
++			if (copyin((user_addr_t)(base + off + 8u), lc + 8, (size_t)64) != 0) {
++				return -1;
++			}
++			if (lc[8] == '_' && lc[9] == '_' && lc[10] == 'T' && lc[11] == 'E' &&
++			    lc[12] == 'X' && lc[13] == 'T' && lc[14] == '\0') {
++				*magic_out = magic;
++				*vmsize_out = r55_le64(lc + 32);
++				return 0;
++			}
++		}
++		off += (uint64_t)cmdsize;
++	}
++	return -1;
++}
++
++void
++droidvm_r55_imgs(thread_t thread, uint32_t magic)
++{
++	arm_saved_state_t   *ss = NULL;
++	arm_saved_state64_t *ss64 = NULL;
++	struct r55_all_infos  ai;
++	struct r55_image_info ii;
++	uint64_t              pc = 0u;
++	uint64_t              infos_va = 0u;
++	uint64_t              info_arr = 0u;
++	uint64_t              cand_addr[R55_TOP_N];
++	uint64_t              cand_path[R55_TOP_N];
++	uint32_t              cand_idx[R55_TOP_N];
++	uint32_t              cand_n = 0u;
++	uint32_t              scanned = 0u;
++	uint32_t              validated = 0u;
++	uint32_t              version = 0u;
++	uint32_t              count = 0u;
++	uint32_t              status = 0u;
++	uint32_t              lasterr = 0u;
++	uint32_t              sel_idx = 0xFFFFFFFFu;
++	uint32_t              sel_off = 0u;
++	uint32_t              sel_magic = 0u;
++	uint64_t              sel_base = 0u;
++	uint64_t              sel_vmsize = 0u;
++	char                  path[R55_PATH_MAX];
++	char                  name[R55_NAME_MAX];
++	uint32_t              s, i, j;
++
++	if (r55_boot_get(magic, 25u) == R55_BOOT_MARKER) {
++		uint32_t h = r55_boot_get(magic, 29u);
++
++		if (h != 0xFFFFFFFFu) {
++			h++;
++		}
++		r55_boot_put(magic, 29u, h);
++		return;
++	}
++	for (s = 0u; s < 32u; s++) {
++		r55_boot_put(magic, s, 0u);
++	}
++	for (i = 0u; i < R55_TOP_N; i++) {
++		cand_addr[i] = 0u;
++		cand_path[i] = 0u;
++		cand_idx[i] = 0u;
++	}
++	for (j = 0u; j < R55_NAME_MAX; j++) {
++		name[j] = 0;
++	}
++	if (thread != NULL) {
++		ss = get_user_regs(thread);
++	}
++	if (ss != NULL && is_saved_state64(ss)) {
++		ss64 = saved_state64(ss);
++	}
++	if (ss64 == NULL || current_thread() != thread) {
++		status = 0u;
++		goto publish;
++	}
++	pc = ss64->pc;
++	{
++		task_t task = current_task();
++
++		if (task != NULL) {
++			infos_va = (uint64_t)task_get_all_image_info_addr(task);
++		}
++	}
++	if (infos_va == 0u) {
++		status = 1u;
++		goto publish;
++	}
++	if ((uint32_t)(infos_va >> 32) != 1u && (uint32_t)(infos_va >> 32) != 2u) {
++		status = 2u;
++		goto publish;
++	}
++	{
++		int err = copyin((user_addr_t)infos_va, &ai, sizeof(ai));
++
++		if (err != 0) {
++			status = 3u;
++			lasterr = (uint32_t)err;
++			goto publish;
++		}
++	}
++	version = ai.version;
++	count = ai.infoArrayCount;
++	info_arr = ai.infoArray;
++	if (count == 0u || info_arr == 0u) {
++		status = 4u;
++		goto publish;
++	}
++	{
++		uint32_t limit = (count < R55_IMG_MAX) ? count : R55_IMG_MAX;
++
++		status = 4u;
++		for (i = 0u; i < limit; i++) {
++			uint64_t la;
++			uint32_t pos;
++			int err;
++
++			err = copyin((user_addr_t)(info_arr + (uint64_t)i * 24u), &ii, sizeof(ii));
++			if (err != 0) {
++				lasterr = (uint32_t)err;
++				continue;
++			}
++			scanned++;
++			la = ii.imageLoadAddress;
++			if (la == 0u || la > pc) {
++				continue;
++			}
++			pos = R55_TOP_N;
++			for (j = 0u; j < cand_n; j++) {
++				if (la > cand_addr[j]) {
++					pos = j;
++					break;
++				}
++			}
++			if (pos < R55_TOP_N) {
++				uint32_t m = (cand_n < R55_TOP_N) ? cand_n : (R55_TOP_N - 1u);
++
++				for (j = m; j > pos; j--) {
++					cand_addr[j] = cand_addr[j - 1u];
++					cand_path[j] = cand_path[j - 1u];
++					cand_idx[j] = cand_idx[j - 1u];
++				}
++				cand_addr[pos] = la;
++				cand_path[pos] = ii.imageFilePath;
++				cand_idx[pos] = i;
++				if (cand_n < R55_TOP_N) {
++					cand_n++;
++				}
++			}
++		}
++		if (cand_n == 0u) {
++			status = 4u;
++			goto publish;
++		}
++		status = 5u;
++		for (i = 0u; i < cand_n; i++) {
++			uint32_t mh_magic = 0u;
++			uint64_t vs = 0u;
++
++			validated++;
++			if (r55_image_text_vmsize(cand_addr[i], &mh_magic, &vs) != 0) {
++				continue;
++			}
++			if (vs == 0u || (pc - cand_addr[i]) >= vs) {
++				continue;
++			}
++			sel_base = cand_addr[i];
++			sel_idx = cand_idx[i];
++			sel_magic = mh_magic;
++			sel_vmsize = vs;
++			sel_off = (uint32_t)(pc - sel_base);
++			status = 6u;
++			{
++				int plen = r55_read_cstr(cand_path[i], path, R55_PATH_MAX);
++				uint32_t start = 0u;
++
++				if (plen < 0) {
++					lasterr = (uint32_t)(-plen);
++				} else {
++					for (j = 0u; j < (uint32_t)plen; j++) {
++						if (path[j] == '/') {
++							start = j + 1u;
++						}
++					}
++					for (j = 0u; j < R55_NAME_MAX; j++) {
++						if (start + j < (uint32_t)plen) {
++							name[j] = path[start + j];
++						}
++					}
++				}
++			}
++			break;
++		}
++	}
++publish:
++	r55_boot_put(magic, 0u, (uint32_t)infos_va);
++	r55_boot_put(magic, 1u, (uint32_t)(infos_va >> 32));
++	r55_boot_put(magic, 2u, 0u);
++	r55_boot_put(magic, 3u, 0u);
++	r55_boot_put(magic, 4u, version);
++	r55_boot_put(magic, 5u, count);
++	r55_boot_put(magic, 6u, (uint32_t)info_arr);
++	r55_boot_put(magic, 7u, (uint32_t)(info_arr >> 32));
++	r55_boot_put(magic, 8u, status);
++	r55_boot_put(magic, 9u, sel_off);
++	r55_boot_put(magic, 10u, sel_idx);
++	r55_boot_put(magic, 11u, scanned);
++	for (s = 0u; s < 8u; s++) {
++		uint32_t word = 0u;
++
++		for (j = 0u; j < 4u; j++) {
++			word |= (uint32_t)(uint8_t)name[s * 4u + j] << (j * 8u);
++		}
++		r55_boot_put(magic, 12u + s, word);
++	}
++	r55_boot_put(magic, 20u, (uint32_t)sel_base);
++	r55_boot_put(magic, 21u, (uint32_t)(sel_base >> 32));
++	r55_boot_put(magic, 22u, sel_magic);
++	r55_boot_put(magic, 23u, (uint32_t)sel_vmsize);
++	r55_boot_put(magic, 24u, (uint32_t)(sel_vmsize >> 32));
++	r55_boot_put(magic, 26u, lasterr);
++	r55_boot_put(magic, 27u, cand_n);
++	r55_boot_put(magic, 28u, validated);
++	r55_boot_put(magic, 29u, 1u);
++	r55_boot_put(magic, 30u, 0u);
++	r55_boot_put(magic, 31u, 0u);
++	r55_boot_put(magic, 25u, R55_BOOT_MARKER);       /* last: publish */
+ }
+-#endif /* DROIDVM_NATIVE_BOOT_R54 */
++#endif /* DROIDVM_NATIVE_BOOT_R55 */
+ 
+ /*
+  * Sends the corresponding UNIX signal to a thread that has triggered a Mach exception.
