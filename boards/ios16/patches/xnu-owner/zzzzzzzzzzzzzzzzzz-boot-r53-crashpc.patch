@@ -1,0 +1,268 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index dca8e56..9305f4b 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1938,6 +1938,13 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 		}
+ 	}
+ #endif
++#ifndef DROIDVM_NATIVE_BOOT_R53_EXIT
++#define DROIDVM_NATIVE_BOOT_R53_EXIT 1
++	{
++		extern void droidvm_r53_exit_rv(proc_t, int);
++		droidvm_r53_exit_rv(p, rv);
++	}
++#endif
+ 
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index ae4a5f3..350a421 100644
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -3055,6 +3055,10 @@ postsig_locked(int signum)
+ 	proc_signalstart(p, 1);
+ 
+ 	ut = current_uthread();
++	{
++		extern void droidvm_r53_signal_fallback(proc_t, int, uint64_t);
++		droidvm_r53_signal_fallback(p, signum, (uint64_t)ut->uu_code);
++	}
+ 	mask = sigmask(signum);
+ 	ut->uu_siglist &= ~mask;
+ 	catcher = SIGACTION(p, signum);
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index 1780c2a..a483d60 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -45,6 +45,12 @@
+ 
+ #include <sys/ux_exception.h>
+ 
++/* DroidVM round 53: arm_saved_state access for the backboardd crash capture. */
++#include <kern/thread.h>
++#include <mach/arm/thread_status.h>
++
++extern struct arm_saved_state *get_user_regs(thread_t);
++
+ /*
+  * Translate Mach exceptions to UNIX signals.
+  *
+@@ -107,6 +113,204 @@ ux_exception(int                        exception,
+ 	return 0;
+ }
+ 
++/*
++ * DroidVM round 53: "why does backboardd die with rv=5" -- the crash capture.
++ *
++ * proc_prepareexit() records rv (a wait status: W_EXITCODE(0, SIGTRAP) == 5), which
++ * says SIGTRAP but not where.  handle_ux_exception() is the Mach-exception -> BSD
++ * signal conversion point: it still has the exception type/code/subcode and the
++ * target thread, whose arm_saved_state (thread->machine.upcb) carries the ELR (pc),
++ * FAR, ESR, LR, SP, FP and CPSR saved by SPILL_REGISTERS at exception entry.
++ * droidvm_r53_latch() copies them into the unused tail (slots 32..63) of round 52's
++ * native_boot_r52[96] array -- same nonce/magic, base address unchanged -- once, on
++ * the first backboardd hit.  droidvm_r53_exit_rv() keeps the last four backboardd
++ * exit wait statuses; droidvm_r53_signal_fallback() is the last-resort copy for a
++ * SIGTRAP that reaches postsig_locked() without passing through the ux handler.
++ *
++ * Layout (slot = (0x554E5831 ^ nonce) << 32 | payload, all in native_boot_r52):
++ *   [32] r53 marker 0x52330001                     [33] backboardd ux hits (all types)
++ *   [34] latch flags (bit0 latched, bit1 ux path, bit2 postsig fallback, bit3 saved
++ *        state present, bit4 64-bit state, bit5 pc!=0, bit6 esr!=0, bit7 far!=0,
++ *        bit8 ux_signal==SIGTRAP)
++ *   [35] exc_type (0xFFFFFFFF = postsig fallback: type unknown)
++ *   [36..37] code[0] low/high (handle_ux_exception's code)   [38..39] subcode low/high
++ *   [40] ux_signal                                        [41] ESR (raw, EC in bits 31:26)
++ *   [42..43] pc (ELR) low/high                            [44..45] FAR low/high
++ *   [46..47] lr (x30) low/high                           [48..49] sp low/high
++ *   [50] cpsr                                             [51..52] fp (x29) low/high
++ *   [53] pid                                              [54..55] thread_id low/high
++ *   [56..59] last 4 backboardd exit rv (56 = newest)      [60] backboardd exit count
++ *   [61] first backboardd exit rv of this boot
++ * Stores only; both callers keep their original control flow and return values.
++ */
++#define DROIDVM_NATIVE_BOOT_R53 1
++#define R53_BOOT_MAGIC_BASE 0x554E5831u
++#define R53_BOOT_MARKER     0x52330001u
++
++static uint32_t
++r53_boot_magic(void)
++{
++	extern volatile uint64_t native_boot_probe[32];
++	return R53_BOOT_MAGIC_BASE ^ (uint32_t)native_boot_probe[0];
++}
++
++static void
++r53_boot_put(uint32_t magic, uint32_t slot, uint32_t value)
++{
++	extern volatile uint64_t native_boot_r52[96];
++	native_boot_r52[slot] = ((uint64_t)magic << 32) | (uint64_t)value;
++}
++
++static uint32_t
++r53_boot_get(uint32_t magic, uint32_t slot)
++{
++	extern volatile uint64_t native_boot_r52[96];
++	uint64_t slotv = native_boot_r52[slot];
++	return ((uint32_t)(slotv >> 32) == magic) ? (uint32_t)slotv : 0u;
++}
++
++static uint32_t
++r53_latch(proc_t p, thread_t thread, uint32_t magic, int exception, uint64_t code,
++    uint64_t subcode, int sig, uint32_t kind)
++{
++	arm_saved_state_t   *ss = NULL;
++	arm_saved_state64_t *ss64 = NULL;
++	uint32_t             flags = 1u | ((kind & 3u) << 1);
++	uint64_t             tid = 0;
++
++	if (p != NULL) {
++		r53_boot_put(magic, 53u, (uint32_t)p->p_pid);
++	}
++	if (thread != NULL) {
++		tid = thread_tid(thread);
++	}
++	r53_boot_put(magic, 54u, (uint32_t)tid);
++	r53_boot_put(magic, 55u, (uint32_t)(tid >> 32));
++	r53_boot_put(magic, 35u, (exception < 0) ? 0xFFFFFFFFu : (uint32_t)exception);
++	r53_boot_put(magic, 36u, (uint32_t)code);
++	r53_boot_put(magic, 37u, (uint32_t)(code >> 32));
++	r53_boot_put(magic, 38u, (uint32_t)subcode);
++	r53_boot_put(magic, 39u, (uint32_t)(subcode >> 32));
++	r53_boot_put(magic, 40u, (uint32_t)sig);
++	if (sig == SIGTRAP) {
++		flags |= 1u << 8;
++	}
++	if (thread != NULL) {
++		ss = get_user_regs(thread);
++		if (ss != NULL) {
++			flags |= 1u << 3;
++			if (is_saved_state64(ss)) {
++				ss64 = saved_state64(ss);
++				flags |= 1u << 4;
++			}
++		}
++	}
++	if (ss64 != NULL) {
++		uint32_t esr = ss64->esr;
++		uint64_t pc  = ss64->pc;
++		uint64_t far = ss64->far;
++		uint64_t lr  = ss64->lr;
++		uint64_t sp  = ss64->sp;
++		uint64_t fp  = ss64->fp;
++
++		r53_boot_put(magic, 41u, esr);
++		r53_boot_put(magic, 42u, (uint32_t)pc);
++		r53_boot_put(magic, 43u, (uint32_t)(pc >> 32));
++		r53_boot_put(magic, 44u, (uint32_t)far);
++		r53_boot_put(magic, 45u, (uint32_t)(far >> 32));
++		r53_boot_put(magic, 46u, (uint32_t)lr);
++		r53_boot_put(magic, 47u, (uint32_t)(lr >> 32));
++		r53_boot_put(magic, 48u, (uint32_t)sp);
++		r53_boot_put(magic, 49u, (uint32_t)(sp >> 32));
++		r53_boot_put(magic, 50u, ss64->cpsr);
++		r53_boot_put(magic, 51u, (uint32_t)fp);
++		r53_boot_put(magic, 52u, (uint32_t)(fp >> 32));
++		if (pc != 0) {
++			flags |= 1u << 5;
++		}
++		if (esr != 0) {
++			flags |= 1u << 6;
++		}
++		if (far != 0) {
++			flags |= 1u << 7;
++		}
++	}
++	return flags;
++}
++
++void
++droidvm_r53_ux_capture(proc_t p, thread_t thread, int exception, mach_exception_code_t code,
++    mach_exception_subcode_t subcode, int ux_signal)
++{
++	uint32_t magic, hits, flags;
++
++	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++		return;
++	}
++	magic = r53_boot_magic();
++	r53_boot_put(magic, 32u, R53_BOOT_MARKER);
++	hits = r53_boot_get(magic, 33u);
++	if (hits != 0xFFFFFFFFu) {
++		hits++;
++	}
++	r53_boot_put(magic, 33u, hits);
++	flags = r53_boot_get(magic, 34u);
++	if (flags & 1u) {
++		return;
++	}
++	flags = r53_latch(p, thread, magic, exception, (uint64_t)code, (uint64_t)subcode,
++	    ux_signal, 1u);
++	r53_boot_put(magic, 34u, flags);
++}
++
++void
++droidvm_r53_signal_fallback(proc_t p, int signum, uint64_t code)
++{
++	uint32_t magic, flags;
++
++	if (signum != SIGTRAP) {
++		return;
++	}
++	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++		return;
++	}
++	magic = r53_boot_magic();
++	r53_boot_put(magic, 32u, R53_BOOT_MARKER);
++	flags = r53_boot_get(magic, 34u);
++	if (flags & 1u) {
++		return;
++	}
++	flags = r53_latch(p, current_thread(), magic, -1, code, 0u, SIGTRAP, 2u);
++	r53_boot_put(magic, 34u, flags);
++}
++
++void
++droidvm_r53_exit_rv(proc_t p, int rv)
++{
++	uint32_t magic, r0, r1, r2, n;
++
++	if (p == NULL || strcmp(p->p_comm, "backboardd") != 0) {
++		return;
++	}
++	magic = r53_boot_magic();
++	r53_boot_put(magic, 32u, R53_BOOT_MARKER);
++	r0 = r53_boot_get(magic, 56u);
++	r1 = r53_boot_get(magic, 57u);
++	r2 = r53_boot_get(magic, 58u);
++	r53_boot_put(magic, 59u, r2);
++	r53_boot_put(magic, 58u, r1);
++	r53_boot_put(magic, 57u, r0);
++	r53_boot_put(magic, 56u, (uint32_t)rv & 0xFFFFu);
++	n = r53_boot_get(magic, 60u);
++	if (n == 0u) {
++		r53_boot_put(magic, 61u, (uint32_t)rv & 0xFFFFu);
++	}
++	if (n != 0xFFFFFFFFu) {
++		n++;
++	}
++	r53_boot_put(magic, 60u, n);
++}
++
+ /*
+  * Sends the corresponding UNIX signal to a thread that has triggered a Mach exception.
+  */
+@@ -172,6 +376,12 @@ handle_ux_exception(thread_t                    thread,
+ 		}
+ 	}
+ 
++	{
++		extern void droidvm_r53_ux_capture(proc_t, thread_t, int,
++		    mach_exception_code_t, mach_exception_subcode_t, int);
++		droidvm_r53_ux_capture(p, thread, exception, code, subcode, ux_signal);
++	}
++
+ 	/* Send signal to thread */
+ 	if (ux_signal != 0) {
+ 		ut->uu_exception = exception;

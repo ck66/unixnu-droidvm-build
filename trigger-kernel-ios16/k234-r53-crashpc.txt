@@ -1,0 +1,23 @@
+r53-crashpc: r52 left "backboardd exits with rv=5, 21 times".  Confirm what rv is (p_xstat
+wait status: W_EXITCODE(0, SIGTRAP) == 5 -> WTERMSIG=5=SIGTRAP, WEXITSTATUS=0, WCOREDUMP=0)
+and capture the user state at the Mach-exception -> BSD signal conversion point
+(handle_ux_exception in bsd/uxkern/ux_exception.c), where exception type/code and the target
+thread's arm_saved_state (ELR, FAR, ESR, LR, SP, FP, CPSR) are both available.
+
+No new array: uses the unused tail (slots 32..63) of round 52's native_boot_r52[96] with the
+same nonce/magic (native_boot_probe[0] low 32, 0x554E5831 ^ nonce), so its base PA
+0x889304B0 is unchanged.  [32] = 0x52330001 marker.  First backboardd hit latches:
+[33] ux hit count (all exception types), [34] latch flags (bit0 latched, bit1 ux path,
+bit2 postsig fallback, bit3 saved state present, bit4 64-bit, bit5 pc!=0, bit6 esr!=0,
+bit7 far!=0, bit8 ux_signal==SIGTRAP), [35] exc_type (0xFFFFFFFF = fallback, unknown),
+[36..37] code[0] lo/hi, [38..39] subcode lo/hi, [40] ux_signal, [41] ESR,
+[42..43] ELR (pc) lo/hi, [44..45] FAR lo/hi, [46..47] LR (x30) lo/hi, [48..49] SP lo/hi,
+[50] CPSR, [51..52] FP (x29) lo/hi, [53] pid, [54..55] thread_id lo/hi.
+In proc_prepareexit a backboardd-only ring keeps the last 4 exit wait statuses:
+[56..59] newest..4th newest, [60] exit count, [61] first exit rv.
+A last-resort copy in postsig_locked() (SIGTRAP -> backboardd) latches the same fields with
+bit2 set if the signal did not pass through the ux handler.
+
+Kernel side only: three new blocks (kern_exit.c call, kern_sig.c call, ux_exception.c capture);
+stores only, no branch/return/wait-order changes.  Display layer, tools, ADT, seed, trustcache
+and TOML untouched (panic-scale=4000, no wdt=-1).
