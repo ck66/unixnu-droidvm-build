@@ -1,8 +1,8 @@
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
-index dca8e56..9305f4b 100644
+index dca8e56..fb822ab 100644
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -1938,6 +1938,13 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+@@ -1938,8 +1938,15 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
  		}
  	}
  #endif
@@ -14,16 +14,21 @@ index dca8e56..9305f4b 100644
 +	}
 +#endif
  
- 	if (p->p_crash_behavior != 0 || p == initproc) {
+-	if (p->p_crash_behavior != 0 || p == initproc) {
++	if (p->p_crash_behavior != 0 || p == initproc) { /* r53: exit-rv ring above */
  		proc_handle_critical_exit(p, rv);
+ 	}
+ 
 diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
-index ae4a5f3..dd78df6 100644
+index ae4a5f3..d2ee1d7 100644
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c
-@@ -3055,6 +3055,13 @@ postsig_locked(int signum)
+@@ -3054,7 +3054,14 @@ postsig_locked(int signum)
+ 
  	proc_signalstart(p, 1);
  
- 	ut = current_uthread();
+-	ut = current_uthread();
++	ut = current_uthread(); /* r53: crash-pc fallback below */
 +#ifndef DROIDVM_NATIVE_BOOT_R53_SIG
 +#define DROIDVM_NATIVE_BOOT_R53_SIG 1
 +	{
@@ -35,13 +40,15 @@ index ae4a5f3..dd78df6 100644
  	ut->uu_siglist &= ~mask;
  	catcher = SIGACTION(p, signum);
 diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
-index 1780c2a..5f20b94 100644
+index 1780c2a..ecd58a4 100644
 --- a/bsd/uxkern/ux_exception.c
 +++ b/bsd/uxkern/ux_exception.c
-@@ -45,6 +45,15 @@
+@@ -43,7 +43,15 @@
+ #include <sys/systm.h>
+ #include <sys/vmparam.h>        /* MAXSSIZ */
  
- #include <sys/ux_exception.h>
- 
+-#include <sys/ux_exception.h>
++#include <sys/ux_exception.h> /* r53: arm_saved_state capture */
 +/* DroidVM round 53: arm_saved_state access for the backboardd crash capture. */
 +#ifndef DROIDVM_NATIVE_BOOT_R53_INC
 +#define DROIDVM_NATIVE_BOOT_R53_INC 1
@@ -50,11 +57,10 @@ index 1780c2a..5f20b94 100644
 +
 +extern struct arm_saved_state *get_user_regs(thread_t);
 +#endif /* DROIDVM_NATIVE_BOOT_R53_INC */
-+
+ 
  /*
   * Translate Mach exceptions to UNIX signals.
-  *
-@@ -107,6 +116,206 @@ ux_exception(int                        exception,
+@@ -107,8 +115,209 @@ ux_exception(int                        exception,
  	return 0;
  }
  
@@ -260,11 +266,15 @@ index 1780c2a..5f20b94 100644
 +
  /*
   * Sends the corresponding UNIX signal to a thread that has triggered a Mach exception.
++ * r53: handle_ux_exception() latches the faulting arm_saved_state just below.
   */
-@@ -172,6 +381,15 @@ handle_ux_exception(thread_t                    thread,
+ kern_return_t
+ handle_ux_exception(thread_t                    thread,
+@@ -172,7 +381,16 @@ handle_ux_exception(thread_t                    thread,
  		}
  	}
  
+-	/* Send signal to thread */
 +#ifndef DROIDVM_NATIVE_BOOT_R53_CALL
 +#define DROIDVM_NATIVE_BOOT_R53_CALL 1
 +	{
@@ -274,6 +284,7 @@ index 1780c2a..5f20b94 100644
 +	}
 +#endif /* DROIDVM_NATIVE_BOOT_R53_CALL */
 +
- 	/* Send signal to thread */
++	/* Send signal to thread (r53: ux capture above) */
  	if (ux_signal != 0) {
  		ut->uu_exception = exception;
+ 		//ut->uu_code = code; // filled in by threadsignal

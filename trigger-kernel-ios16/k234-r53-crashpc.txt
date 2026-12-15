@@ -27,3 +27,10 @@ patch adds is wrapped in its own #ifndef guard (R53_INC / R53 / R53_CALL / R53_S
 R53_EXIT): a second textual application is preprocessed away.  attempt 1 failed in the
 final pass with "redefinition of 'r53_boot_magic'" because the helper block was appended
 a second time (kernel.log:157782).
+
+attempt 3: attempt 2 built, but the second patch pass re-applied this patch with
+`git apply -C0`; its pure-insertion hunks landed at line-3 (`kern_sig.c:3052`, inside
+`if (sig_try_locked(p) <= 0)`) and shadowed the correct guarded block, so the call
+tail-called with uninitialised ut and never ran at the real site (postprocess dis53.py
+caught it).  Every hunk now rewrites its anchor line (appends an r53 comment), so the
+second pass fails at ""/-C1/-C0 and is SKIPped; pass 1 is unchanged.
