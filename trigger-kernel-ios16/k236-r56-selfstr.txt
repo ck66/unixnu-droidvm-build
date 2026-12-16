@@ -1,0 +1,9 @@
+r56-selfstr: r55 confirmed the SpringBoard brk text starts "FBSDisplayMode cannot be configu"
+(32 B window) at x0 in FrontBoardServices -[FBSDisplayMode _initWithWidth:height:preferredScale:
+scaleOverride:refreshRate:gamut:hdr:rotation:virtual:validityCheck:] (validityCheck==1 failure
+path, brk #0 at 0x19b8f5b10).  At that brk x19 still holds the FBSDisplayMode instance (self).
+r56 adds native_boot_r56[72] (9 x 64-byte blocks, magic-tagged) and captures, at the same
+first-hit brk point after r55: x19 from ss64->x[19], copyin(x19+8, 0x50) -> width/height/
+preferredScale/scale/refreshRate/gamut/hdr/rotation/virtual, and copyin(x0, 128 B) for the full
+assertion string; both clamped to the 4 KiB page end, safety guards as r54/r55. r52 slots
+63..86 and native_boot_r55[32] unchanged.

@@ -1,0 +1,270 @@
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index a409f03..4fd625b 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -584,6 +584,13 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 		droidvm_r55_imgs(thread, magic);
+ 	}
+ #endif /* DROIDVM_NATIVE_BOOT_R55_CALL */
++#ifndef DROIDVM_NATIVE_BOOT_R56_CALL
++#define DROIDVM_NATIVE_BOOT_R56_CALL 1
++	{
++		extern void droidvm_r56_self(thread_t, uint32_t);
++		droidvm_r56_self(thread, magic);
++	}
++#endif /* DROIDVM_NATIVE_BOOT_R56_CALL */
+ }
+ #endif /* DROIDVM_NATIVE_BOOT_R54 */ /* r55: dyld image naming below */
+ 
+@@ -1101,3 +1108,251 @@ handle_ux_exception(thread_t                    thread,
+ 
+ 	return KERN_SUCCESS;
+ }
++
++/*
++ * DroidVM round 56: at the same first-hit brk capture point (called at the end
++ * of droidvm_r54_brkstr(), i.e. from droidvm_r53_ux_capture() on the faulting
++ * thread with its user map active), read the FBSDisplayMode object x19 points
++ * at and widen the x0 assertion-string window to 128 bytes.
++ *
++ * Why x19 / x19+8: shared-cache FrontBoardServices
++ * -[FBSDisplayMode _initWithWidth:height:preferredScale:scaleOverride:refreshRate:
++ *   gamut:hdr:rotation:virtual:validityCheck:] (IMP 0x19b8f58cc) stores its
++ *   arguments at x19+0x08 width(u64), +0x10 height(u64), +0x18 preferredScale(u64),
++ *   +0x20 scale(double), +0x28 refreshRate(double), +0x30 gamut(q), +0x38 hdr(q),
++ *   +0x40 rotation(q), +0x48 virtual(u8).  x19 is callee-saved and untouched up to
++ *   the validityCheck==1 failure path's `brk #0` at 0x19b8f5b10, where x0 is
++ *   [NSString stringWithFormat:@"FBSDisplayMode cannot be configured as requested : %@",
++ *   self] UTF8String (the r54 32-byte window showed "FBSDisplayMode cannot be configu").
++ *
++ * x19 source: osfmk/mach/arm/thread_status.h:486-501
++ *   struct arm_saved_state64 { uint64_t x[29]; ... }  -> x19 = ss64 + 19*8 = +0x98
++ *   struct arm_saved_state  { arm_state_hdr_t ash (8 B); union { ... } uss; } -> ss64 = ss + 8
++ * Both x19 and x0 are read from the same saved_state64 as r54's register capture.
++ *
++ * Safety (same invariants as r54/r55):
++ *   - copyin only when ss64 != NULL and current_thread() == thread;
++ *   - clear the arm64e TBI tag byte with r54_user_ptr(); zero cleaned address -> status;
++ *   - copy length clamped to the 4 KiB page end: min(len, 0x1000 - (addr & 0xFFF));
++ *     no second copyin, no cross-page read.  (For the observed x0=0x2_80739A81 the page
++ *     offset is 0xA81 -> room 0x57F >= 128, so the clamp loses nothing here.)
++ *   - copyin() itself rejects non-user / unmapped addresses with EFAULT/EINVAL; an
++ *     x19 that is not a user pointer therefore only sets self_status=2 + self_errno
++ *     (the raw x19 lo/hi stays in slots 1/2 so the read side can tell what it was).
++ *
++ * New array (separate from native_boot_r52[96] and native_boot_r55[32]; same
++ * packing (magic << 32) | payload32, magic = 0x554E5831 ^ nonce):
++ *   volatile uint64_t native_boot_r56[72];   slot s at PA(native_boot_r56) + s*8
++ *   PA(native_boot_r56) = 0x80E00000 + (VA & 0xFFFFFFFF) (read off the final kernel).
++ * 9 x 64-byte blocks; every block starts with a fixed tag slot in its first 8 bytes
++ * so a shifted 64-byte read is self-identifying on the magic grid:
++ *   Block A [0..7]   +0x000: [0] tag 0x5636A001; [1] x19 lo; [2] x19 hi;
++ *       [3] packed self = status[3:0] | errno[15:4] | ncopy[23:16];
++ *       [4] packed text = status[3:0] | errno[15:4] | ncopy[23:16] | textlen[31:24];
++ *       [5] r56 marker 0x52360001 (written last = publish); [6..7] 0
++ *   Block B [8..15]  +0x040: [8] tag 0x5636A002; [9..15] selbuf bytes 0..27
++ *       (width lo/hi 9/10, height lo/hi 11/12, preferredScale lo/hi 13/14, scale lo 15)
++ *   Block C [16..23] +0x080: [16] tag 0x5636A003; [17..23] selbuf bytes 28..55
++ *       (scale hi 17, refreshRate lo/hi 18/19, gamut lo/hi 20/21, hdr lo/hi 22/23)
++ *   Block D [24..31] +0x0C0: [24] tag 0x5636A004; [25..30] selbuf bytes 56..79
++ *       (rotation lo/hi 25/26, virtual+pad 27, pad 28/29/30); [31] 0
++ *   Block E [32..39] +0x100: [32] tag 0x5636A005; [33..39] text bytes 0..27
++ *   Block F [40..47] +0x140: [40] tag 0x5636A006; [41..47] text bytes 28..55
++ *   Block G [48..55] +0x180: [48] tag 0x5636A007; [49..55] text bytes 56..83
++ *   Block H [56..63] +0x1C0: [56] tag 0x5636A008; [57..63] text bytes 84..111
++ *   Block I [64..71] +0x200: [64] tag 0x5636A009; [65..68] text bytes 112..127;
++ *       [69..71] 0
++ *   selbuf[k] is the byte at x19 + 8 + k (slot 8+... = 4 bytes little-endian per slot);
++ *   strbuf[k] is the byte at x0 + k (same 4 bytes per slot convention).
++ *   self_status: 0 skipped (no 64-bit state / context mismatch), 1 x19 null/tag-only,
++ *       2 copyin(x19+8) failed (errno), 3 copyin ok full 0x50, 4 copyin ok partial
++ *       (<0x50, page-tail clamp; ncopy tells how many)
++ *   text_status: 0 skipped, 1 x0 null/tag-only, 2 copyin(x0) failed (errno),
++ *       3 copyin ok + r54_text_ok passed (textlen = length before NUL), 4 copyin ok
++ *       first byte NUL, 5 copyin ok non-text; text_ncopy < 0x80 = page-tail clamp/partial
++ * Marker [5] is always the last store of droidvm_r56_self (and of the r56 array), so
++ * publisher ordering matches r52 [86]=0x52340001 and r55 [7]=0x52350001.  Failure
++ * paths still publish all 72 slots + marker with status codes; a second call returns
++ * early once marker [5] is present.  r52 slots 63..86 and the r55 array are untouched.
++ * Stores only to native_boot_r56; no r52/r53/r54/r55 slot semantics change.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_R56
++#define DROIDVM_NATIVE_BOOT_R56 1
++
++#define R56_BOOT_MARKER  0x52360001u
++#define R56_SELF_MAX     0x50u
++#define R56_TEXT_MAX     128u
++#define R56_LEN          72u
++#define R56_TAG(b)       (0x5636A001u + (uint32_t)(b))
++
++volatile uint64_t native_boot_r56[R56_LEN];
++
++static void
++r56_boot_put(uint32_t magic, uint32_t slot, uint32_t value)
++{
++	native_boot_r56[slot] = ((uint64_t)magic << 32) | (uint64_t)value;
++}
++
++static uint32_t
++r56_boot_get(uint32_t magic, uint32_t slot)
++{
++	uint64_t slotv = native_boot_r56[slot];
++
++	return ((uint32_t)(slotv >> 32) == magic) ? (uint32_t)slotv : 0u;
++}
++
++static uint32_t
++r56_word(const uint8_t *b, uint32_t off)
++{
++	return (uint32_t)b[off] | ((uint32_t)b[off + 1] << 8) |
++	       ((uint32_t)b[off + 2] << 16) | ((uint32_t)b[off + 3] << 24);
++}
++
++void
++droidvm_r56_self(thread_t thread, uint32_t magic)
++{
++	arm_saved_state_t   *ss = NULL;
++	arm_saved_state64_t *ss64 = NULL;
++	uint8_t              selbuf[R56_SELF_MAX];
++	uint8_t              strbuf[R56_TEXT_MAX];
++	uint64_t             x19raw = 0u;
++	uint64_t             x0raw = 0u;
++	uint32_t             self_status = 0u;
++	uint32_t             self_errno = 0u;
++	uint32_t             self_ncopy = 0u;
++	uint32_t             text_status = 0u;
++	uint32_t             text_errno = 0u;
++	uint32_t             text_ncopy = 0u;
++	uint32_t             text_len = 0u;
++	uint32_t             s, i;
++
++	if (r56_boot_get(magic, 5u) == R56_BOOT_MARKER) {
++		return;
++	}
++	for (i = 0u; i < R56_SELF_MAX; i++) {
++		selbuf[i] = 0u;
++	}
++	for (i = 0u; i < R56_TEXT_MAX; i++) {
++		strbuf[i] = 0u;
++	}
++	if (thread != NULL) {
++		ss = get_user_regs(thread);
++	}
++	if (ss != NULL && is_saved_state64(ss)) {
++		ss64 = saved_state64(ss);
++	}
++	if (ss64 != NULL && current_thread() == thread) {
++		uint64_t x19;
++		uint64_t x0;
++
++		x19raw = ss64->x[19];
++		x0raw = ss64->x[0];
++		x19 = r54_user_ptr(x19raw);
++		x0 = r54_user_ptr(x0raw);
++		if (x19 == 0u) {
++			self_status = 1u;
++		} else {
++			uint64_t addr = x19 + 8u;
++			uint32_t n = R56_SELF_MAX;
++			uint32_t room = 0x1000u - (uint32_t)(addr & 0xFFFu);
++			int err;
++
++			if (n > room) {
++				n = room;
++			}
++			err = copyin((user_addr_t)addr, selbuf, (size_t)n);
++			if (err != 0) {
++				self_status = 2u;
++				self_errno = (uint32_t)err;
++			} else {
++				self_ncopy = n;
++				self_status = (n == R56_SELF_MAX) ? 3u : 4u;
++			}
++		}
++		if (x0 == 0u) {
++			text_status = 1u;
++		} else {
++			uint32_t n = R56_TEXT_MAX;
++			uint32_t room = 0x1000u - (uint32_t)(x0 & 0xFFFu);
++			int err;
++
++			if (n > room) {
++				n = room;
++			}
++			err = copyin((user_addr_t)x0, strbuf, (size_t)n);
++			if (err != 0) {
++				text_status = 2u;
++				text_errno = (uint32_t)err;
++			} else {
++				uint32_t kk = 0u;
++
++				text_ncopy = n;
++				if (strbuf[0] == 0u) {
++					text_status = 4u;
++				} else if (r54_text_ok(strbuf, n, &kk) == 0u) {
++					text_status = 5u;
++				} else {
++					text_status = 3u;
++					text_len = kk;
++				}
++			}
++		}
++	}
++	/* Block A [0..7] @ +0x000: tag, x19, packed statuses, marker, reserved. */
++	r56_boot_put(magic, 0u, R56_TAG(0u));
++	r56_boot_put(magic, 1u, (uint32_t)x19raw);
++	r56_boot_put(magic, 2u, (uint32_t)(x19raw >> 32));
++	r56_boot_put(magic, 3u, (self_status & 0xFu) |
++	    ((self_errno & 0xFFFu) << 4) | ((self_ncopy & 0xFFu) << 16));
++	r56_boot_put(magic, 4u, (text_status & 0xFu) |
++	    ((text_errno & 0xFFFu) << 4) | ((text_ncopy & 0xFFu) << 16) |
++	    ((text_len & 0xFFu) << 24));
++	r56_boot_put(magic, 6u, 0u);
++	r56_boot_put(magic, 7u, 0u);
++	/* Block B [8..15] @ +0x040: tag + selbuf 0..27. */
++	r56_boot_put(magic, 8u, R56_TAG(1u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 9u + s, r56_word(selbuf, s * 4u));
++	}
++	/* Block C [16..23] @ +0x080: tag + selbuf 28..55. */
++	r56_boot_put(magic, 16u, R56_TAG(2u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 17u + s, r56_word(selbuf, (7u + s) * 4u));
++	}
++	/* Block D [24..31] @ +0x0C0: tag + selbuf 56..79 + reserved. */
++	r56_boot_put(magic, 24u, R56_TAG(3u));
++	for (s = 0u; s < 6u; s++) {
++		r56_boot_put(magic, 25u + s, r56_word(selbuf, (14u + s) * 4u));
++	}
++	r56_boot_put(magic, 31u, 0u);
++	/* Block E [32..39] @ +0x100: tag + text bytes 0..27. */
++	r56_boot_put(magic, 32u, R56_TAG(4u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 33u + s, r56_word(strbuf, s * 4u));
++	}
++	/* Block F [40..47] @ +0x140: tag + text bytes 28..55. */
++	r56_boot_put(magic, 40u, R56_TAG(5u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 41u + s, r56_word(strbuf, (7u + s) * 4u));
++	}
++	/* Block G [48..55] @ +0x180: tag + text bytes 56..83. */
++	r56_boot_put(magic, 48u, R56_TAG(6u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 49u + s, r56_word(strbuf, (14u + s) * 4u));
++	}
++	/* Block H [56..63] @ +0x1C0: tag + text bytes 84..111. */
++	r56_boot_put(magic, 56u, R56_TAG(7u));
++	for (s = 0u; s < 7u; s++) {
++		r56_boot_put(magic, 57u + s, r56_word(strbuf, (21u + s) * 4u));
++	}
++	/* Block I [64..71] @ +0x200: tag + text bytes 112..127 + reserved. */
++	r56_boot_put(magic, 64u, R56_TAG(8u));
++	for (s = 0u; s < 4u; s++) {
++		r56_boot_put(magic, 65u + s, r56_word(strbuf, (28u + s) * 4u));
++	}
++	r56_boot_put(magic, 69u, 0u);
++	r56_boot_put(magic, 70u, 0u);
++	r56_boot_put(magic, 71u, 0u);
++	r56_boot_put(magic, 5u, R56_BOOT_MARKER);        /* last: publish */
++}
++#endif /* DROIDVM_NATIVE_BOOT_R56 */
