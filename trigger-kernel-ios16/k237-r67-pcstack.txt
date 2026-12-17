@@ -1,0 +1,10 @@
+r67-pcstack: r65 shows SpringBoard's ux brk now lands at ELR=LR=PC=0x1f3e518c0 with
+ESR=0xf2000001 (brk #1), a shared-cache VA where the offline 20F66 cache has SnippetKit's
+`bl` (not a brk).  Decide it on-device: at the same first-hit brk point (end of
+droidvm_r54_brkstr, after r55/r56) r67 adds native_boot_r67[40] (5 x 64-byte blocks A..E,
+tag + magic grid) and captures copyin(ss64->pc, 16) and copyin(ss64->sp, 64), both with
+r54_user_ptr TBI clear and a 4 KiB page-tail clamp, plus packed pc/sp status|errno|ncopy.
+Block A slot 1 is the r67 marker 0x52370001 written last; every data field sits in slots
+1..5 of a block so five head reads (base+0x00/0x40/0x80/0xC0/0x100) recover everything
+even with the read-side left shift s <= 20 B.  r52 slots 63..86, native_boot_r55[32] and
+native_boot_r56[72] are unchanged.

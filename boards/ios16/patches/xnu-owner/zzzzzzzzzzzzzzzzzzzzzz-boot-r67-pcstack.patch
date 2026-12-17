@@ -1,0 +1,239 @@
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index 4fd625b..8a9f03c 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -591,6 +591,13 @@ droidvm_r54_brkstr(thread_t thread, uint32_t magic)
+ 		droidvm_r56_self(thread, magic);
+ 	}
+ #endif /* DROIDVM_NATIVE_BOOT_R56_CALL */
++#ifndef DROIDVM_NATIVE_BOOT_R67_CALL
++#define DROIDVM_NATIVE_BOOT_R67_CALL 1
++	{
++		extern void droidvm_r67_probe(thread_t, uint32_t);
++		droidvm_r67_probe(thread, magic);
++	}
++#endif /* DROIDVM_NATIVE_BOOT_R67_CALL */
+ }
+ #endif /* DROIDVM_NATIVE_BOOT_R54 */ /* r55: dyld image naming below */
+ 
+@@ -1356,3 +1363,220 @@ droidvm_r56_self(thread_t thread, uint32_t magic)
+ 	r56_boot_put(magic, 5u, R56_BOOT_MARKER);        /* last: publish */
+ }
+ #endif /* DROIDVM_NATIVE_BOOT_R56 */
++
++/*
++ * DroidVM round 67: capture the raw instruction bytes at the faulting PC and
++ * the user stack bytes around SP, at the same first-hit brk capture point as
++ * r52/r53/r54/r55/r56 (called at the end of droidvm_r54_brkstr(), i.e. from
++ * droidvm_r53_ux_capture() on the faulting thread with its user map active).
++ *
++ * Why: r65 shows ELR = LR = PC = 0x1f3e518c0 with ESR 0xf2000001 (brk #1), a
++ * VA inside the 20F66 shared cache where the offline image has SnippetKit's
++ * `bl 0x1f3e51d14` (not a brk).  The decisive data is the runtime bytes at PC
++ * (20 00 20 d4 = brk #1 vs 15 01 00 94 = bl ...) and the 64 bytes at SP (frame
++ * records / return-address chain to name the image and derive any cache slide).
++ *
++ * Source: the same arm_saved_state64 as r53/r54/r56.
++ *   osfmk/mach/arm/thread_status.h:486-501  arm_saved_state64 -> sp @ +0x100,
++ *       pc @ +0x108 (r54 report table, verified in _r53_latch disassembly)
++ *   struct arm_saved_state { arm_state_hdr_t ash (8 B); union { ... } uss; }
++ *       -> ss64 = ss + 8 (is_saved_state64(ss) == ash.flavor 0x15).
++ *
++ * Safety (same invariants as r52/r54/r55/r56):
++ *   - copyin only when ss64 != NULL and current_thread() == thread;
++ *   - clear the arm64e TBI tag byte with r54_user_ptr(); zero cleaned address
++ *     -> status 1 (no copy);
++ *   - copy length clamped to the 4 KiB page end: min(len, 0x1000 - (addr & 0xFFF));
++ *     single copyin per region, never crosses a page;
++ *   - copyin() itself rejects non-user / unmapped addresses with EFAULT/EINVAL;
++ *     a failure only sets status 2 + errno in the packed status slot.
++ *
++ * New array (separate from native_boot_r52[96], native_boot_r55[32] and
++ * native_boot_r56[72]; same packing (magic << 32) | payload32,
++ * magic = 0x554E5831 ^ nonce; all 40 slots written with the magic high word):
++ *   volatile uint64_t native_boot_r67[40];   slot s at PA(native_boot_r67) + s*8
++ *   PA(native_boot_r67) = 0x80E00000 + (VA & 0xFFFFFFFF) (read off the final kernel).
++ * 5 x 64-byte blocks A..E; slot 0 of each block is a fixed tag (0x5637A001..05)
++ * so a shifted 64-byte read is self-identifying on the magic grid.  A head read
++ * of block Bk (PA = base + 0x40*k) shifted left by s <= 20 bytes still contains
++ * [Bk, Bk+43]: slot 0 (tag), slots 1..4 fully, and slot 5's payload32 (its magic
++ * word at Bk+44..47 may be cut).  Therefore EVERY data field lives in slots
++ * 1..5 of one of the five blocks, and 5 head reads recover all of them:
++ *   head A base+0x000: [0] tag 0x5637A001; [1] r67 marker 0x52370001 (written
++ *       LAST = publish); [2] packed pc = status[3:0] | errno[15:4] | ncopy[23:16];
++ *       [3] packed sp = status[3:0] | errno[15:4] | ncopy[23:16];
++ *       [4] pc bytes 0..3; [5] pc bytes 4..7; [6..7] 0
++ *   head B base+0x040: [8] tag 0x5637A002; [9] pc bytes 8..11; [10] pc bytes
++ *       12..15; [11] sp bytes 0..3; [12] sp bytes 4..7; [13] sp bytes 8..11;
++ *       [14..15] 0
++ *   head C base+0x080: [16] tag 0x5637A003; [17..21] sp bytes 12..31
++ *       (words 3..7); [22..23] 0
++ *   head D base+0x0C0: [24] tag 0x5637A004; [25..29] sp bytes 32..51
++ *       (words 8..12); [30..31] 0
++ *   head E base+0x100: [32] tag 0x5637A005; [33..35] sp bytes 52..63
++ *       (words 13..15); [36..39] 0
++ *   pc bytes k = byte at PA(pc)+k, 4 bytes little-endian per slot;
++ *   sp bytes k = byte at PA(sp)+k, same convention.
++ *   pc_status / sp_status: 0 skipped (no 64-bit state / context mismatch),
++ *       1 pc|sp == 0 after TBI clear, 2 copyin failed (errno in packed),
++ *       3 copyin ok full (16 / 64 bytes), 4 copyin ok partial (<16 / <64,
++ *       4 KiB page-tail clamp; ncopy tells how many bytes were copied)
++ * Marker [1] is the last store of droidvm_r67_probe (and of the r67 array).
++ * Failure paths still publish all 40 slots + marker; a second call returns
++ * early once marker [1] is present.  r52 slots 63..86 and native_boot_r55 /
++ * native_boot_r56 are untouched.
++ */
++#ifndef DROIDVM_NATIVE_BOOT_R67
++#define DROIDVM_NATIVE_BOOT_R67 1
++
++#define R67_BOOT_MARKER  0x52370001u
++#define R67_PC_MAX       16u
++#define R67_SP_MAX       64u
++#define R67_LEN          40u
++#define R67_TAG(b)       (0x5637A001u + (uint32_t)(b))
++
++volatile uint64_t native_boot_r67[R67_LEN];
++
++static void
++r67_boot_put(uint32_t magic, uint32_t slot, uint32_t value)
++{
++	native_boot_r67[slot] = ((uint64_t)magic << 32) | (uint64_t)value;
++}
++
++static uint32_t
++r67_boot_get(uint32_t magic, uint32_t slot)
++{
++	uint64_t slotv = native_boot_r67[slot];
++
++	return ((uint32_t)(slotv >> 32) == magic) ? (uint32_t)slotv : 0u;
++}
++
++static uint32_t
++r67_word(const uint8_t *b, uint32_t off)
++{
++	return (uint32_t)b[off] | ((uint32_t)b[off + 1] << 8) |
++	       ((uint32_t)b[off + 2] << 16) | ((uint32_t)b[off + 3] << 24);
++}
++
++void
++droidvm_r67_probe(thread_t thread, uint32_t magic)
++{
++	arm_saved_state_t   *ss = NULL;
++	arm_saved_state64_t *ss64 = NULL;
++	uint8_t              pcbuf[R67_PC_MAX];
++	uint8_t              spbuf[R67_SP_MAX];
++	uint32_t             pc_status = 0u;
++	uint32_t             pc_errno = 0u;
++	uint32_t             pc_ncopy = 0u;
++	uint32_t             sp_status = 0u;
++	uint32_t             sp_errno = 0u;
++	uint32_t             sp_ncopy = 0u;
++	uint32_t             i;
++
++	if (r67_boot_get(magic, 1u) == R67_BOOT_MARKER) {
++		return;
++	}
++	for (i = 0u; i < R67_PC_MAX; i++) {
++		pcbuf[i] = 0u;
++	}
++	for (i = 0u; i < R67_SP_MAX; i++) {
++		spbuf[i] = 0u;
++	}
++	if (thread != NULL) {
++		ss = get_user_regs(thread);
++	}
++	if (ss != NULL && is_saved_state64(ss)) {
++		ss64 = saved_state64(ss);
++	}
++	if (ss64 != NULL && current_thread() == thread) {
++		uint64_t pc = r54_user_ptr(ss64->pc);
++		uint64_t sp = r54_user_ptr(ss64->sp);
++
++		if (pc == 0u) {
++			pc_status = 1u;
++		} else {
++			uint32_t n = R67_PC_MAX;
++			uint32_t room = 0x1000u - (uint32_t)(pc & 0xFFFu);
++			int err;
++
++			if (n > room) {
++				n = room;
++			}
++			err = copyin((user_addr_t)pc, pcbuf, (size_t)n);
++			if (err != 0) {
++				pc_status = 2u;
++				pc_errno = (uint32_t)err;
++			} else {
++				pc_ncopy = n;
++				pc_status = (n == R67_PC_MAX) ? 3u : 4u;
++			}
++		}
++		if (sp == 0u) {
++			sp_status = 1u;
++		} else {
++			uint32_t n = R67_SP_MAX;
++			uint32_t room = 0x1000u - (uint32_t)(sp & 0xFFFu);
++			int err;
++
++			if (n > room) {
++				n = room;
++			}
++			err = copyin((user_addr_t)sp, spbuf, (size_t)n);
++			if (err != 0) {
++				sp_status = 2u;
++				sp_errno = (uint32_t)err;
++			} else {
++				sp_ncopy = n;
++				sp_status = (n == R67_SP_MAX) ? 3u : 4u;
++			}
++		}
++	}
++	/* Block A [0..7] @ +0x000: tag, marker, packed statuses, pc words 0..1, reserved. */
++	r67_boot_put(magic, 0u, R67_TAG(0u));
++	r67_boot_put(magic, 2u, (pc_status & 0xFu) |
++	    ((pc_errno & 0xFFFu) << 4) | ((pc_ncopy & 0xFFu) << 16));
++	r67_boot_put(magic, 3u, (sp_status & 0xFu) |
++	    ((sp_errno & 0xFFFu) << 4) | ((sp_ncopy & 0xFFu) << 16));
++	r67_boot_put(magic, 4u, r67_word(pcbuf, 0u));
++	r67_boot_put(magic, 5u, r67_word(pcbuf, 4u));
++	r67_boot_put(magic, 6u, 0u);
++	r67_boot_put(magic, 7u, 0u);
++	/* Block B [8..15] @ +0x040: tag, pc words 2..3, sp words 0..2, reserved. */
++	r67_boot_put(magic, 8u, R67_TAG(1u));
++	r67_boot_put(magic, 9u, r67_word(pcbuf, 8u));
++	r67_boot_put(magic, 10u, r67_word(pcbuf, 12u));
++	r67_boot_put(magic, 11u, r67_word(spbuf, 0u));
++	r67_boot_put(magic, 12u, r67_word(spbuf, 4u));
++	r67_boot_put(magic, 13u, r67_word(spbuf, 8u));
++	r67_boot_put(magic, 14u, 0u);
++	r67_boot_put(magic, 15u, 0u);
++	/* Block C [16..23] @ +0x080: tag, sp words 3..7, reserved. */
++	r67_boot_put(magic, 16u, R67_TAG(2u));
++	r67_boot_put(magic, 17u, r67_word(spbuf, 12u));
++	r67_boot_put(magic, 18u, r67_word(spbuf, 16u));
++	r67_boot_put(magic, 19u, r67_word(spbuf, 20u));
++	r67_boot_put(magic, 20u, r67_word(spbuf, 24u));
++	r67_boot_put(magic, 21u, r67_word(spbuf, 28u));
++	r67_boot_put(magic, 22u, 0u);
++	r67_boot_put(magic, 23u, 0u);
++	/* Block D [24..31] @ +0x0C0: tag, sp words 8..12, reserved. */
++	r67_boot_put(magic, 24u, R67_TAG(3u));
++	r67_boot_put(magic, 25u, r67_word(spbuf, 32u));
++	r67_boot_put(magic, 26u, r67_word(spbuf, 36u));
++	r67_boot_put(magic, 27u, r67_word(spbuf, 40u));
++	r67_boot_put(magic, 28u, r67_word(spbuf, 44u));
++	r67_boot_put(magic, 29u, r67_word(spbuf, 48u));
++	r67_boot_put(magic, 30u, 0u);
++	r67_boot_put(magic, 31u, 0u);
++	/* Block E [32..39] @ +0x100: tag, sp words 13..15, reserved. */
++	r67_boot_put(magic, 32u, R67_TAG(4u));
++	r67_boot_put(magic, 33u, r67_word(spbuf, 52u));
++	r67_boot_put(magic, 34u, r67_word(spbuf, 56u));
++	r67_boot_put(magic, 35u, r67_word(spbuf, 60u));
++	r67_boot_put(magic, 36u, 0u);
++	r67_boot_put(magic, 37u, 0u);
++	r67_boot_put(magic, 38u, 0u);
++	r67_boot_put(magic, 39u, 0u);
++	r67_boot_put(magic, 1u, R67_BOOT_MARKER);        /* last: publish */
++}
++#endif /* DROIDVM_NATIVE_BOOT_R67 */
