@@ -402,7 +402,9 @@ if _ks_text.count(_ks_inc)!=1 or _ks_text.count(_ks_anchor)!=1:
 _ks_text=_ks_text.replace(_ks_inc,_ks_inc+'#include <IOKit/IOLib.h>\n',1).replace(_ks_anchor,_ks_anchor+_ks_wait,1)
 _ks_staged=OUT/'droidvm'/'KeyStoreProbe.cpp';_ks_staged.parent.mkdir(exist_ok=True);_ks_staged.write_text(_ks_text)
 print('ios16 r73: staged KeyStoreProbe.cpp (registry-membership wait + service-root fallback)')
-keystore_cmd=[str(_ks_staged) if str(arg)==str(keystore_source) else str(keystore_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+keystore_cmd=[str(_ks_staged) if str(arg)==str(source) else str(keystore_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+if str(_ks_staged) not in keystore_cmd or str(keystore_obj) not in keystore_cmd or str(source) in keystore_cmd or str(OUT/'LegacyDisplayProbe.o') in keystore_cmd:
+    raise SystemExit('ios16 r73: keystore compile command mapping failed: %r' % (keystore_cmd,))
 run(keystore_cmd,cwd=r['directory'])
 process_source=ROOT/'kits/droidvm/BootProcessProbe.c'
 process_obj=OUT/'BootProcessProbe.o'
