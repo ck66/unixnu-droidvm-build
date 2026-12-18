@@ -359,7 +359,50 @@ hid_cmd=[str(hid_source) if str(arg)==str(source) else str(hid_obj) if str(arg)=
 run(hid_cmd,cwd=r['directory'])
 keystore_source=ROOT/'kits/droidvm/KeyStoreProbe.cpp'
 keystore_obj=OUT/'KeyStoreProbe.o'
-keystore_cmd=[str(keystore_source) if str(arg)==str(source) else str(keystore_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+# r73-keystore-membership: IOService::registerService() only publishes a service whose
+# gIOServicePlane parent chain reaches the registry root (IOService.cpp:1023-1032); at
+# late_probe time gIOResources is not necessarily attached to gIOServiceRoot yet (that
+# happens on the config thread in IOPlatformExpert::setPlatform).  Compile a staged copy
+# that waits (bounded, with the service-root nub as fallback) for that membership before
+# attaching/starting the AppleKeyStore stand-in.  The file name is unchanged.
+_ks_anchor='    IOService *provider = IOService::getResourceService();\n    if (!provider) return;\n'
+_ks_inc='#include <IOKit/IOService.h>\n'
+_ks_wait='''    // DroidVM r73-keystore-membership: IOService::registerService() publishes only when this
+    // service's gIOServicePlane parent chain reaches the registry root (the same walk as
+    // IOService.cpp:1023-1032).  gIOResources is attached to gIOServiceRoot by
+    // IOPlatformExpert::setPlatform() on the config thread, which has not necessarily run yet
+    // here; wait (bounded) for that condition so the synchronous registerService() below
+    // really matches.  If the platform expert never comes up, fall back to the service root
+    // nub, which has been attached to the registry root since IOService::init.
+    {
+        IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
+        unsigned waited = 0;
+        bool member = false;
+        while (root) {
+            IORegistryEntry *entry = provider;
+            while (entry && entry != root) entry = entry->getParentEntry(gIOServicePlane);
+            if (entry == root) { member = true; break; }
+            if (waited >= 15000) break;
+            IOSleep(10);
+            waited += 10;
+        }
+        if (!member && root) {
+            IOService *rootNub = IOService::getServiceRoot();
+            IORegistryEntry *entry = rootNub;
+            while (entry && entry != root) entry = entry->getParentEntry(gIOServicePlane);
+            if (entry == root) { provider = rootNub; member = true; }
+        }
+        if (!member) { native_keyevents_status = kIOReturnTimeout; return; }
+    }
+'''
+_ks_text=keystore_source.read_text()
+if _ks_text.count(_ks_inc)!=1 or _ks_text.count(_ks_anchor)!=1:
+    raise SystemExit('ios16 r73: KeyStoreProbe.cpp anchors moved (IOService.h=%d provider=%d)'
+                     % (_ks_text.count(_ks_inc),_ks_text.count(_ks_anchor)))
+_ks_text=_ks_text.replace(_ks_inc,_ks_inc+'#include <IOKit/IOLib.h>\n',1).replace(_ks_anchor,_ks_anchor+_ks_wait,1)
+_ks_staged=OUT/'droidvm'/'KeyStoreProbe.cpp';_ks_staged.parent.mkdir(exist_ok=True);_ks_staged.write_text(_ks_text)
+print('ios16 r73: staged KeyStoreProbe.cpp (registry-membership wait + service-root fallback)')
+keystore_cmd=[str(_ks_staged) if str(arg)==str(keystore_source) else str(keystore_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
 run(keystore_cmd,cwd=r['directory'])
 process_source=ROOT/'kits/droidvm/BootProcessProbe.c'
 process_obj=OUT/'BootProcessProbe.o'
@@ -809,6 +852,14 @@ try:
                                ('        default: break;\n','        case 10: case 11: rc = droidvmWrap(selector, args); break;\n        default: break;\n')):
         require(keystore_text.count(anchor)==1,'NativeKeyStoreEvents.cpp no longer has exactly one '+anchor.strip())
         keystore_text=keystore_text.replace(anchor,replacement)
+    # r73-keystore-membership: publish synchronously.  registerService() is void and normally
+    # queues the match job on the config thread; kIOServiceSynchronous makes startMatching()
+    # run doServiceMatch() inline (addInstance + kIOServiceMatchedState) before start() returns,
+    # which is what IOServiceGetMatchingService("AppleKeyStore") requires.
+    if keystore_text.count('registerService();')!=1:
+        raise SystemExit('ios16 r73: NativeKeyStoreEvents.cpp registerService() count != 1 (%d)' % keystore_text.count('registerService();'))
+    keystore_text=keystore_text.replace('registerService();',
+        '// DroidVM r73-keystore-membership: synchronous publish (inline doServiceMatch)\n        registerService(kIOServiceSynchronous);',1)
     # the same file name: the late static initializer is named after it (__GLOBAL__sub_I_NativeKeyStoreEvents.cpp)
     keystore_staged=keyevents/'droidvm'/'NativeKeyStoreEvents.cpp';keystore_staged.parent.mkdir(exist_ok=True);keystore_staged.write_text(keystore_text)
     keystore_command=json.loads((keyevents/'compile-command.json').read_text())
